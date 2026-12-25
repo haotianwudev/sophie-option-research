@@ -2,6 +2,22 @@
 
 Newest first. Each entry: what changed, how it was verified, what is next.
 
+## 2026-12-25 — 0.2.8: options_roll counts fallback marks; no-bid legs marked at the ask (options_roll/4)
+
+Outcome of the vol-surface debate: before fitting an SVI surface to mark gaps, we measured how often a held leg has no
+usable quote. On four stored runs (puts and calls, 2010-26), no quote on 0.4-1.4% of open-leg days, mostly
+early-close days (Dec 24, Jul 3, the day after Thanksgiving), and none in the 2018 / 2020 / 2022 / Aug 2024 /
+Apr 2025 stress windows for puts. The longest gap (9 days, Apr 2019) is one strike dropping from the listing. A surface
+is not needed for marking; short calls did show many far-OTM legs with no bid.
+- **marks:** an open leg is valued at the mid; with no quote, or a crossed one (ask < bid), at its last mark; with
+  no bid, at the ask (the buy-back cost). Fills still use the real quote.
+- **notes / metrics:** `marks: N open-leg days; ... with no quote and ... crossed (last mark kept), ... with no bid
+  (marked at the ask)`; `fallback_mark_share`; a warning when fallbacks pass 5% of open-leg days.
+- Verified: 32 tests (2 new). Live reruns: calls 1489eb9cfcef -> 6079e2d7d905 (7.5% fallback, 159 no-bid days; return
+  and drawdown unchanged, Sharpe 0.6373 -> 0.6373), puts 8ed5aed616b5 -> 697f0d949f7f (2.0%; unchanged).
+- Next, if wanted: an `spx_surface` dataset (SVI per day and expiry) for skew / term features and stress margin,
+  never for fills.
+
 ## 2026-12-25 — 0.2.7: options_roll sells calls, gates rolls (`roll_if`), waits after rolls, caps Reg T margin (options_roll/3)
 
 From SOPHIE's proposal 20261225-160200 (project spx-write-rules: vix-level-2010 and call-trend-filter-v2 had to use

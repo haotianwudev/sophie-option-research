@@ -5,8 +5,9 @@ every day and re-struck when its delta drifts. A **campaign** is the chain of le
 management stops (exit DTE reached, nothing to roll into, or `max_rolls` used). Ported from
 sophie-option-research `lab/rolling.py`, with three changes:
 
-- equity is **marked to market every day**: each open leg is valued at that day's quote (the last known one
-  when the contract has none that day), so drawdown and volatility are real (`equity_basis = "daily"`);
+- equity is **marked to market every day**: each open leg is valued at that day's mid (the last mark when the
+  contract has no quote or a crossed one that day; the ask when it has no bid), so drawdown and volatility are real
+  (`equity_basis = "daily"`); the notes count those fallback marks;
 - fills are not mid: a sale at `mid - fill_ratio x half-spread`, a buy-back at `mid + fill_ratio x half-spread`,
   plus `commission` per contract per side;
 - expiry settles at intrinsic from the chain's own `underlying_price` on the expiration day (PM settlement;
@@ -71,6 +72,10 @@ VIX-sized puts with a regime cap:
 {"params": {"target_delta": 0.2, "entry_dte": 45, "entry_frequency": "W-MON", "features": "spx_features",
             "size": "1 - vix_rank", "max_open": "1 + (vix >= 15)", "root": "SPXW"}}
 ```
+Marks: an open leg is valued at the day's mid; with no quote that day, or a crossed one (ask < bid), at its last
+mark; with no bid, at the ask (what buying it back would cost). The notes count each kind, with a warning over 5%
+of leg-days. Fills always use the real quote.
+
 Compare variants on the same entries by changing only the roll params. Campaigns overlap (one starts every
 period, each one contract), so equity is the sum of open campaigns; margin limits entries only with `max_margin`.
 """
@@ -191,8 +196,19 @@ def _intrinsic(option_type: str, strike: float, spot: float) -> float:
     return max(strike - spot, 0.0) if option_type == "put" else max(spot - strike, 0.0)
 
 
+def _mark(row, prev: float) -> tuple[float, str]:
+    """(mark, kind) for an open short leg: the mid; the ask with no bid ("no_bid"); the previous mark when the
+    quote is crossed ("crossed")."""
+    bid, ask = float(row["bid"]), float(row["ask"])
+    if ask < bid:
+        return prev, "crossed"
+    if bid <= 0 < ask:
+        return ask, "no_bid"
+    return float(row["mid"]), "mid"
+
+
 def simulate(puts, cfg: RollConfig, entry_dates, trading_dates, spot_by_date, sizes=None, caps=None, roll_ok=None,
-             capital: float | None = None, skips: dict | None = None):
+             capital: float | None = None, skips: dict | None = None, marks: dict | None = None):
     """(legs, campaigns, values). values: rows (campaign_id, date, value), the campaign's value at that close
     after the day's events: realised P&L so far plus the open leg's mark (premium received minus today's mid).
     sizes / caps: {entry date: size multiplier / max open campaigns} from the `size` / `max_open` expressions
@@ -200,10 +216,15 @@ def simulate(puts, cfg: RollConfig, entry_dates, trading_dates, spot_by_date, si
     day it is false a roll trigger closes the leg instead ("no_roll"). `roll_cooldown_days`: no new campaign within
     that many calendar days after any roll. `max_margin`: no new campaign when the Reg T margin of every open leg
     plus the new one would pass that share of the equity at the entry (capital + every campaign's value then).
+    marks (a dict, filled in): open-leg days ("leg_days") and how many were marked by a fallback ("carried": no
+    quote, "crossed", "no_bid"; see `_mark`).
     skips (a dict, filled in): how many entries each rule skipped. Campaigns are simulated in entry order, so everything a later entry looks at (rolls, open legs, values) is
     already known and lies on or before its date."""
     side = cfg.option_type
     skips = {} if skips is None else skips
+    marks = {} if marks is None else marks
+    for k in ("leg_days", "carried", "crossed", "no_bid"):
+        marks.setdefault(k, 0)
 
     def skip(why):
         skips[why] = skips.get(why, 0) + 1
@@ -261,6 +282,7 @@ def simulate(puts, cfg: RollConfig, entry_dates, trading_dates, spot_by_date, si
             margin = (used + new) / eq
         exp, strike = pick.name[0], pick.name[1]
         open_date, open_px, open_delta, last = entry, sell(pick), pick["abs_delta"], pick
+        mark = float(pick["mid"])
         realized = -fee
         rolls = n_def = n_off = n_time = 0
         max_delta = pick["abs_delta"]
@@ -285,11 +307,16 @@ def simulate(puts, cfg: RollConfig, entry_dates, trading_dates, spot_by_date, si
                 values.append((cid, date, realized))
                 break
             row = _quote(puts, date, exp, strike)
+            marks["leg_days"] += 1
             if row is None:  # no quote today: carry the position at its last mark
-                values.append((cid, date, realized + (open_px - last["mid"]) * q))
+                marks["carried"] += 1
+                values.append((cid, date, realized + (open_px - mark) * q))
                 pos += 1
                 continue
             last = row
+            mark, kind = _mark(row, mark)
+            if kind != "mid":
+                marks[kind] += 1
             d = row["abs_delta"]
             if d == d:
                 max_delta = max(max_delta, d)
@@ -311,7 +338,7 @@ def simulate(puts, cfg: RollConfig, entry_dates, trading_dates, spot_by_date, si
             elif cfg.close_above_delta is not None and d == d and d >= cfg.close_above_delta:
                 reason = "exit_high_delta"
             if reason is None:
-                values.append((cid, date, realized + (open_px - row["mid"]) * q))
+                values.append((cid, date, realized + (open_px - mark) * q))
                 pos += 1
                 continue
             if reason in ("defensive_roll", "offensive_roll", "time_roll") and roll_ok is not None \
@@ -336,6 +363,7 @@ def simulate(puts, cfg: RollConfig, entry_dates, trading_dates, spot_by_date, si
             realized -= fee
             exp, strike = nxt.name[0], nxt.name[1]
             open_date, open_px, open_delta, last = date, sell(nxt), nxt["abs_delta"], nxt
+            mark = float(nxt["mid"])
             values.append((cid, date, realized + (open_px - nxt["mid"]) * q))
             pos += 1
         legs.extend(clegs)
@@ -410,7 +438,7 @@ class RollEngine(Engine):
     summary = "short-put or short-call campaigns with defensive / offensive / time rolls, marked to market daily (option research plugin)"
 
     def version(self) -> str:
-        return "options_roll/3"  # 2: size and expression max_open; 3: calls, roll_if, roll_cooldown_days, max_margin (put results unchanged)
+        return "options_roll/4"  # 2: size and expression max_open; 3: calls, roll_if, roll_cooldown_days, max_margin (put results unchanged); 4: no-bid legs marked at the ask, crossed quotes carry the last mark
 
     def guide(self) -> str:
         return GUIDE
@@ -517,8 +545,9 @@ class RollEngine(Engine):
         if isinstance(p.get("roll_if"), str):  # read on roll days, which can run past `end`: to the loaded end
             roll_ok = {d: v > 0 for d, v in feature_values(self.home, p["features"], p["roll_if"], spec.start,
                                                           load_end).items()}
-        skips = {}
-        legs, camps, values = simulate(puts, cfg, entries, trading, spot, sizes, caps, roll_ok, float(p["capital"]), skips)
+        skips, marks = {}, {}
+        legs, camps, values = simulate(puts, cfg, entries, trading, spot, sizes, caps, roll_ok, float(p["capital"]), skips,
+                                       marks)
         skipped = len(entries) - len(camps)
         one, eq_at = skips.pop("margin_one_contract", None), skips.pop("margin_equity", None)
         last = max([c["exit_date"] for c in camps] + [window[-1]])
@@ -532,6 +561,14 @@ class RollEngine(Engine):
                  + "; equity marked to market daily at mid",
                  f"fills: {cfg.fill_ratio:.0%} of the half-spread on every sale and buy-back"
                  + (f", commission {cfg.commission} per contract per side" if cfg.commission else ", no commission")]
+        n_days = marks.get("leg_days", 0)
+        fallback = marks.get("carried", 0) + marks.get("crossed", 0) + marks.get("no_bid", 0)
+        if n_days:
+            notes.append(f"marks: {n_days} open-leg days; {marks['carried']} with no quote and {marks['crossed']} crossed "
+                         f"(last mark kept), {marks['no_bid']} with no bid (marked at the ask)")
+            if fallback > 0.05 * n_days:
+                warns.append(f"{fallback / n_days:.1%} of open-leg days were marked by a fallback (no quote, crossed or "
+                             "no bid): drawdown and volatility are less certain")
         if roots_of(p) is None or "SPX" in (roots_of(p) or ()):
             notes.append("expiry settles at the chain's closing spot: exact for PM-settled SPXW, an approximation "
                          "for AM-settled SPX monthlies (their settlement is the next morning's opening print)")
@@ -542,7 +579,7 @@ class RollEngine(Engine):
                          + (" (no campaign could start: raise capital or max_margin, or size below 1 contract)" if not camps else ""))
         if camps:
             t = trades
-            extra = {"campaigns": len(t), "avg_legs": float(t["n_legs"].mean()),
+            extra = {"campaigns": len(t), "fallback_mark_share": fallback / n_days if n_days else None, "avg_legs": float(t["n_legs"].mean()),
                      "avg_contracts": float(t["contracts"].mean()),
                      "defensive_rolls": int(t["n_defensive"].sum()), "offensive_rolls": int(t["n_offensive"].sum()),
                      "time_rolls": int(t["n_time"].sum()),

@@ -275,3 +275,31 @@ def test_new_params_are_checked(home):
                         ({"roll_if": 1}, "roll_if is an expression")]:
         with pytest.raises(runner.RunError, match=msg):
             runner.run_spec(home, {**ROLL, "params": {**ROLL["params"], **params}})
+
+
+# ---- fallback marks: missing, crossed and no-bid quotes ------------------------------------------------------------
+
+def test_open_legs_fall_back_to_the_last_mark_or_the_ask_and_are_counted():
+    from sophie_option_research.roll import RollConfig, prepare_puts, simulate
+
+    days = pd.bdate_range("2024-01-01", periods=6)
+    exp = days[0] + pd.Timedelta(days=30)
+    quotes = {0: (4.0, 5.0), 2: (0.0, 2.0), 3: (3.0, 1.0), 4: (1.0, 1.4)}  # day 1 missing, 2 no bid, 3 crossed
+    chain = pd.DataFrame([{"quote_date": days[i], "expiration": exp, "strike": 4000.0, "option_type": "p",
+                           "bid": b, "ask": a, "delta": -0.2, "underlying_price": 4400.0} for i, (b, a) in quotes.items()])
+    cfg = RollConfig.from_params({"target_delta": 0.2, "entry_dte": 30, "dte_tolerance": 5, "exit_dte": 0,
+                                  "fill_ratio": 0.0, "min_bid": 0.05})
+    marks = {}
+    legs, camps, values = simulate(prepare_puts(chain), cfg, [days[0]], days, {d: 4400.0 for d in days}, marks=marks)
+    v = {d: x for _, d, x in values}
+    q = 100
+    assert v[days[1]] == pytest.approx((4.5 - 4.5) * q)      # no quote: the entry mark
+    assert v[days[2]] == pytest.approx((4.5 - 2.0) * q)      # no bid: the ask
+    assert v[days[3]] == pytest.approx((4.5 - 2.0) * q)      # crossed: the last mark
+    assert v[days[4]] == pytest.approx((4.5 - 1.2) * q)      # a good quote: the mid
+    assert marks == {"leg_days": 5, "carried": 2, "crossed": 1, "no_bid": 1}  # day 5 has no quote either
+
+
+def test_run_notes_count_fallback_marks(home):
+    r = run(home)
+    assert any(n.startswith("marks: ") for n in r["notes"]) and "fallback_mark_share" in r["metrics"]
