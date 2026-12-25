@@ -144,6 +144,6 @@ def test_features_carry_the_rolling_signal_columns():
     market = pd.DataFrame({"date": DAYS, "close": [3700 + 5 * i for i in range(len(DAYS))], "vix": 15.0,
                            "vix3m": 16.0})
     f = build_features(market)
-    for c in ("ret_126d", "rsi12_chg_3d", "rsi6_max_5d", "rsi12_min_10d", "vix_max_10d", "vix_ratio_max_10d"):
+    for c in ("ret_126d", "rsi12_chg_3d", "rsi6_max_5d", "rsi12_min_10d", "rsi6_min_5d", "vix_max_10d", "vix_ratio_max_10d"):
         assert c in f.columns and f[c].notna().any(), c
     assert f["ret_126d"].iloc[-1] == pytest.approx(f["spx_close"].iloc[-1] / f["spx_close"].iloc[-127] - 1)

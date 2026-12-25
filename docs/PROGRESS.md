@@ -2,6 +2,10 @@
 
 Newest first. Each entry: what changed, how it was verified, what is next.
 
+## 2026-12-24 — 0.2.4: `rsi{6,12}_min_5d`
+
+- The put ADD rule of project `spx-write-rules` reads "RSI reached its low within the last 5 sessions". 22 tests green.
+
 ## 2026-12-24 — 0.2.3: early closes by delta, a cap on open campaigns, rolling signal features
 
 - `options_roll`: `close_below_delta` (buy back once |delta| <= x with more than `close_min_dte`, default 7, left;

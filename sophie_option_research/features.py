@@ -22,6 +22,7 @@ COLUMNS = {
     "rsi12_chg_3d": "RSI(12) change over 3 days", "rsi6_chg_3d": "RSI(6) change over 3 days",
     "rsi12_max_5d": "highest RSI(12) of the last 5 sessions", "rsi6_max_5d": "highest RSI(6) of the last 5 sessions",
     "rsi12_max_10d": "highest RSI(12) of the last 10 sessions", "rsi6_max_10d": "highest RSI(6) of the last 10 sessions",
+    "rsi12_min_5d": "lowest RSI(12) of the last 5 sessions", "rsi6_min_5d": "lowest RSI(6) of the last 5 sessions",
     "rsi12_min_10d": "lowest RSI(12) of the last 10 sessions", "rsi6_min_10d": "lowest RSI(6) of the last 10 sessions",
     "vix_max_10d": "highest VIX close of the last 10 sessions",
     "vix_ratio_max_10d": "highest VIX / VIX3M of the last 10 sessions (above 1 = backwardation, stress)",
@@ -96,6 +97,7 @@ def build_features(market, atm_iv=None):
         out[f"rsi{n}_chg_3d"] = r.diff(3)
         out[f"rsi{n}_max_5d"] = r.rolling(5).max()
         out[f"rsi{n}_max_10d"] = r.rolling(10).max()
+        out[f"rsi{n}_min_5d"] = r.rolling(5).min()
         out[f"rsi{n}_min_10d"] = r.rolling(10).min()
     out["term_slope"] = (df["vix3m"].astype(float) - vix) if "vix3m" in df.columns else np.nan
     out["vix_ratio_max_10d"] = (vix / df["vix3m"].astype(float)).rolling(10, min_periods=1).max() \

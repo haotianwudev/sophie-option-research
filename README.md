@@ -22,7 +22,7 @@ results store). That code is in `legacy/` (see `legacy/README.md`); `docs/PLAN.m
 | dataset | what | kept current by |
 |---|---|---|
 | `spx_chain` | unified SPX option chain EOD 2010-present: `root` (SPX / SPXW; `SPX_UNSPLIT` before 2024), IV, greeks, `underlying_price` | sophie-pipeline (`spx_chain_sync`, daily task) |
-| `spx_features` | daily features for entry filters: `vix_rank`, `rsi6`, `rsi12`, `rsi14`, `vol_risk_premium`, `vrp_z`, `term_slope`, trend, `ret_126d`, RSI 6/12 rolling columns (`rsi12_chg_3d`, `rsi12_max_5d`, `rsi12_min_10d`, …), `vix_max_10d`, `vix_ratio_max_10d`, `atm_iv`, `atm_iv_rank` | `option_data_refresh` |
+| `spx_features` | daily features for entry filters: `vix_rank`, `rsi6`, `rsi12`, `rsi14`, `vol_risk_premium`, `vrp_z`, `term_slope`, trend, `ret_126d`, RSI 6/12 rolling columns (`rsi12_chg_3d`, `rsi12_max_5d`, `rsi12_min_5d`, `rsi12_min_10d`, …), `vix_max_10d`, `vix_ratio_max_10d`, `atm_iv`, `atm_iv_rank` | `option_data_refresh` |
 | `cboe_put`, `bxm` | CBOE PutWrite and BuyWrite indexes (Cboe's own history files): the benchmarks | `option_data_refresh` |
 
 Feature values on a date use only that date's close or earlier. Caches only grow: a source that answers with
