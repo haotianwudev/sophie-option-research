@@ -11,7 +11,7 @@ A separate package found by SOPHIE through entry points, installed as sophie-cod
 | entry point | what |
 |---|---|
 | `sophie_code.plugins` → `options` | the `option_*` tools, `/options`, a prompt section |
-| `sophie_code.quant_engines` → `options_roll` | short-put campaigns with defensive / offensive / time rolls, marked to market daily |
+| `sophie_code.quant_engines` → `options_roll` | short-put campaigns with defensive / offensive / time rolls, early closes by delta (`close_below_delta`, `close_above_delta`) and a cap on open campaigns (`max_open`), marked to market daily |
 | `sophie_code.viewer_tabs` → `options` | the viewer's **Options** tab: studies and their records, chain coverage and freshness |
 
 Until 2026-12 this repo was a standalone platform (9 notebooks, `src/lab/`, a FastAPI + Next.js viewer, a parquet
@@ -22,7 +22,7 @@ results store). That code is in `legacy/` (see `legacy/README.md`); `docs/PLAN.m
 | dataset | what | kept current by |
 |---|---|---|
 | `spx_chain` | unified SPX option chain EOD 2010-present: `root` (SPX / SPXW; `SPX_UNSPLIT` before 2024), IV, greeks, `underlying_price` | sophie-pipeline (`spx_chain_sync`, daily task) |
-| `spx_features` | daily features for entry filters: `vix_rank`, `rsi6`, `rsi12`, `rsi14`, `vol_risk_premium`, `vrp_z`, `term_slope`, trend, `atm_iv`, `atm_iv_rank` | `option_data_refresh` |
+| `spx_features` | daily features for entry filters: `vix_rank`, `rsi6`, `rsi12`, `rsi14`, `vol_risk_premium`, `vrp_z`, `term_slope`, trend, `ret_126d`, RSI 6/12 rolling columns (`rsi12_chg_3d`, `rsi12_max_5d`, `rsi12_min_10d`, …), `vix_max_10d`, `vix_ratio_max_10d`, `atm_iv`, `atm_iv_rank` | `option_data_refresh` |
 | `cboe_put`, `bxm` | CBOE PutWrite and BuyWrite indexes (Cboe's own history files): the benchmarks | `option_data_refresh` |
 
 Feature values on a date use only that date's close or earlier. Caches only grow: a source that answers with

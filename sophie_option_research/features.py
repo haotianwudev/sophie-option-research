@@ -19,11 +19,17 @@ COLUMNS = {
     "rsi14": "Wilder RSI(14) of SPX",
     "rsi12": "Wilder RSI(12) of SPX (the setting Haotian's SPX writing rules use)",
     "rsi6": "Wilder RSI(6) of SPX (the fast RSI on his chart)",
+    "rsi12_chg_3d": "RSI(12) change over 3 days", "rsi6_chg_3d": "RSI(6) change over 3 days",
+    "rsi12_max_5d": "highest RSI(12) of the last 5 sessions", "rsi6_max_5d": "highest RSI(6) of the last 5 sessions",
+    "rsi12_max_10d": "highest RSI(12) of the last 10 sessions", "rsi6_max_10d": "highest RSI(6) of the last 10 sessions",
+    "rsi12_min_10d": "lowest RSI(12) of the last 10 sessions", "rsi6_min_10d": "lowest RSI(6) of the last 10 sessions",
+    "vix_max_10d": "highest VIX close of the last 10 sessions",
+    "vix_ratio_max_10d": "highest VIX / VIX3M of the last 10 sessions (above 1 = backwardation, stress)",
     "realized_vol_20d": "20-day realised vol, annualised, in vol points",
     "vol_risk_premium": "VIX minus 20-day realised vol (vol points)",
     "vrp_z": "EWM z-score of the VRP (span 126): is the premium rich against its own history",
     "term_slope": "VIX3M minus VIX; negative = backwardation (stress)",
-    "ret_5d": "SPX 5-day return", "ret_21d": "SPX 21-day return",
+    "ret_5d": "SPX 5-day return", "ret_21d": "SPX 21-day return", "ret_126d": "SPX 126-day (~6-month) return",
     "sma50_above_sma200": "1 when the 50-day SMA is above the 200-day",
     "dist_from_high_52w": "SPX close / 52-week high - 1",
     "day_of_week": "0 = Monday",
@@ -78,12 +84,22 @@ def build_features(market, atm_iv=None):
         "vol_risk_premium": vix - realized,
         "ret_5d": close.pct_change(5),
         "ret_21d": close.pct_change(21),
+        "ret_126d": close.pct_change(126),
+        "vix_max_10d": vix.rolling(10).max(),
         "sma50_above_sma200": (close.rolling(50).mean() > close.rolling(200).mean()).astype(int),
         "dist_from_high_52w": close / close.rolling(TRADING_DAYS).max() - 1,
         "day_of_week": pd.to_datetime(df["date"]).dt.day_of_week,
     })
     out["vrp_z"] = ewm_z_score(out["vol_risk_premium"])
+    for n in (6, 12):
+        r = out[f"rsi{n}"]
+        out[f"rsi{n}_chg_3d"] = r.diff(3)
+        out[f"rsi{n}_max_5d"] = r.rolling(5).max()
+        out[f"rsi{n}_max_10d"] = r.rolling(10).max()
+        out[f"rsi{n}_min_10d"] = r.rolling(10).min()
     out["term_slope"] = (df["vix3m"].astype(float) - vix) if "vix3m" in df.columns else np.nan
+    out["vix_ratio_max_10d"] = (vix / df["vix3m"].astype(float)).rolling(10, min_periods=1).max() \
+        if "vix3m" in df.columns else np.nan
     if atm_iv is not None and len(atm_iv):
         iv = atm_iv[["date", "atm_iv"]].copy()
         iv["date"] = pd.to_datetime(iv["date"]).astype("datetime64[ns]")

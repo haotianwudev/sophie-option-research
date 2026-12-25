@@ -2,6 +2,18 @@
 
 Newest first. Each entry: what changed, how it was verified, what is next.
 
+## 2026-12-24 — 0.2.3: early closes by delta, a cap on open campaigns, rolling signal features
+
+- `options_roll`: `close_below_delta` (buy back once |delta| <= x with more than `close_min_dte`, default 7, left;
+  inside that it runs off), `close_above_delta` (close at the money, no re-sell) and `max_open` (skip a scheduled
+  entry while that many campaigns are open; a put in run-off frees its slot). All off by default, so stored runs
+  are unchanged (still `options_roll/1`). Notes say how many entries were skipped.
+- `spx_features`: `ret_126d`, `rsi{6,12}_chg_3d`, `rsi{6,12}_max_5d`, `rsi{6,12}_max_10d`, `rsi{6,12}_min_10d`,
+  `vix_max_10d`, `vix_ratio_max_10d`: entry filters are pandas queries (no shift/rolling), so signals that look
+  back need their own column.
+- Why: project `spx-write-rules` (the user's SPX writing rules: A1 buy-back, A4 limits, B1 add, B2 calls).
+- Verified: 22 offline tests (new: early closes, max_open, rolling features).
+
 ## 2026-12-24 — 0.2.2: RSI(6) and RSI(12) in spx_features
 
 - `spx_features` gains `rsi6` and `rsi12` (Wilder, same `rsi()` as `rsi14`), so entry filters can use the settings

@@ -114,3 +114,36 @@ def test_entry_filter_limits_campaign_starts(home):
     allr = run(home, entry_frequency="W-MON")["metrics"]["campaigns"]
     some = run(home, entry_frequency="W-MON", features="spx_features", entry_filter="vix > 20")["metrics"]["campaigns"]
     assert 0 < some < allr
+
+
+def test_early_closes_end_the_campaign_without_a_resale(home):
+    from sophie_code.quant.store import RunStore
+
+    low = run(home, entry_frequency="W-MON", exit_dte=0, close_below_delta=0.05)
+    legs = pd.read_parquet(RunStore(home).folder(low["run_id"]) / "legs.parquet")
+    hit = legs[legs["close_reason"] == "exit_low_delta"]
+    assert len(hit) and (hit["close_abs_delta"] <= 0.05).all()
+    assert ((hit["expiration"] - hit["close_date"]).dt.days > 7).all()  # inside 7 days it runs off instead
+    assert (legs.groupby("campaign_id").size() == 1).all()               # closed, never re-sold
+    high = run(home, entry_frequency="W-MON", exit_dte=0, close_above_delta=0.4)["metrics"]
+    assert high["exit_reasons"].get("exit_high_delta", 0) > 0
+
+
+def test_max_open_caps_overlapping_campaigns(home):
+    free = run(home, entry_frequency="W-MON", exit_dte=0)["metrics"]["campaigns"]
+    capped = run(home, entry_frequency="W-MON", exit_dte=0, max_open=2)
+    assert capped["metrics"]["campaigns"] < free and any("skipped" in n for n in capped["notes"])
+    from sophie_code.quant.store import RunStore
+
+    t = RunStore(home).trades(capped["run_id"])
+    for d in t["entry_date"]:  # never more than 2 open at an entry
+        assert ((t["entry_date"] <= d) & (t["exit_date"] > d)).sum() <= 2
+
+
+def test_features_carry_the_rolling_signal_columns():
+    market = pd.DataFrame({"date": DAYS, "close": [3700 + 5 * i for i in range(len(DAYS))], "vix": 15.0,
+                           "vix3m": 16.0})
+    f = build_features(market)
+    for c in ("ret_126d", "rsi12_chg_3d", "rsi6_max_5d", "rsi12_min_10d", "vix_max_10d", "vix_ratio_max_10d"):
+        assert c in f.columns and f[c].notna().any(), c
+    assert f["ret_126d"].iloc[-1] == pytest.approx(f["spx_close"].iloc[-1] / f["spx_close"].iloc[-127] - 1)

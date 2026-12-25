@@ -29,9 +29,15 @@ A campaign starts on each entry date (first trading day of each month by default
 - **offensive roll** when |delta| <= `offensive_delta`: lock the early win, re-sell at `target_delta`
 - **time roll** at `time_roll_dte` DTE: same strike (`time_roll_same_strike`), next expiration near `entry_dte`
 - **exit** at `exit_dte` DTE, or when `max_rolls` are used, or when nothing can be sold
+- **early close** (no re-sell): `close_below_delta` buys the put back once |delta| <= it with more than
+  `close_min_dte` DTE left (with less, it runs off to expiry); `close_above_delta` closes it once |delta| >= it
+  (a stop at the money, ~0.45-0.5). Rolls, when set, are checked first.
+- **cap**: `max_open` skips a scheduled entry while that many campaigns are open. A put in run-off
+  (DTE <= `close_min_dte` and |delta| <= `close_below_delta`) no longer holds its slot.
 
 params (defaults): `target_delta` 0.30, `entry_dte` 45, `dte_tolerance` 12, `exit_dte` 21, `defensive_delta`,
-`offensive_delta`, `time_roll_dte` (all off), `time_roll_same_strike` true, `max_rolls` 4, `min_bid` 0.05,
+`offensive_delta`, `time_roll_dte`, `close_below_delta`, `close_above_delta`, `max_open` (all off), `close_min_dte` 7,
+`time_roll_same_strike` true, `max_rolls` 4, `min_bid` 0.05,
 `entry_frequency` "MS" (a pandas frequency: "MS" monthly, "W-MON" weekly, "B" every trading day), `entry_filter` +
 `features` (a pandas expression over a series dataset; it keeps the scheduled dates where it holds),
 `fill_ratio` 0.5 (share of the half-spread paid on every fill; 0 = mid), `commission` 0 (per contract, per
@@ -50,7 +56,8 @@ period, each one contract), so equity is the sum of open campaigns; there is no 
 DEFAULTS = {"target_delta": 0.30, "entry_dte": 45, "dte_tolerance": 12, "exit_dte": 21, "defensive_delta": None,
             "offensive_delta": None, "time_roll_dte": None, "time_roll_same_strike": True, "max_rolls": 4,
             "min_bid": 0.05, "entry_frequency": "MS", "fill_ratio": 0.5, "commission": 0.0, "quantity": 1,
-            "capital": 100_000.0}
+            "capital": 100_000.0, "close_below_delta": None, "close_above_delta": None, "close_min_dte": 7,
+            "max_open": None}
 EXTRA = {"root", "entry_filter", "features"}
 MULTIPLIER = 100
 
@@ -70,6 +77,10 @@ class RollConfig:
     fill_ratio: float = 0.5
     commission: float = 0.0
     quantity: int = 1
+    close_below_delta: float | None = None
+    close_above_delta: float | None = None
+    close_min_dte: int = 7
+    max_open: int | None = None
 
     @classmethod
     def from_params(cls, params: dict) -> "RollConfig":
@@ -79,7 +90,10 @@ class RollConfig:
     def label(self) -> str:
         parts = [f"def@{self.defensive_delta}" if self.defensive_delta is not None else "",
                  f"off@{self.offensive_delta}" if self.offensive_delta is not None else "",
-                 f"time@{self.time_roll_dte}dte" if self.time_roll_dte is not None else ""]
+                 f"time@{self.time_roll_dte}dte" if self.time_roll_dte is not None else "",
+                 f"close<={self.close_below_delta}" if self.close_below_delta is not None else "",
+                 f"stop>={self.close_above_delta}" if self.close_above_delta is not None else "",
+                 f"max{self.max_open}" if self.max_open is not None else ""]
         return "+".join(p for p in parts if p) or "no-roll"
 
 
@@ -130,7 +144,10 @@ def simulate(puts, cfg: RollConfig, entry_dates, trading_dates, spot_by_date):
     sell = lambda r: r["mid"] - cfg.fill_ratio * r["half"]  # noqa: E731
     buy = lambda r: r["mid"] + cfg.fill_ratio * r["half"]  # noqa: E731
 
+    frees = []  # per campaign, the date its slot frees: its close, or the day it goes into run-off
     for cid, entry in enumerate(entry_dates):
+        if cfg.max_open is not None and sum(f > entry for f in frees) >= cfg.max_open:
+            continue
         try:
             day = puts.loc[entry]
         except KeyError:
@@ -144,6 +161,7 @@ def simulate(puts, cfg: RollConfig, entry_dates, trading_dates, spot_by_date):
         rolls = n_def = n_off = n_time = 0
         max_delta = pick["abs_delta"]
         clegs = []
+        free = None
         values.append((cid, entry, realized + (open_px - pick["mid"]) * q))
         pos = trading_dates.searchsorted(entry) + 1
         while True:
@@ -171,6 +189,9 @@ def simulate(puts, cfg: RollConfig, entry_dates, trading_dates, spot_by_date):
             if d == d:
                 max_delta = max(max_delta, d)
             dte = (exp - date).days
+            if free is None and cfg.close_below_delta is not None and dte <= cfg.close_min_dte and d == d \
+                    and d <= cfg.close_below_delta:
+                free = date
             reason = None
             if cfg.time_roll_dte is not None and dte <= cfg.time_roll_dte:
                 reason = "time_roll" if rolls < cfg.max_rolls else "exit"
@@ -180,6 +201,10 @@ def simulate(puts, cfg: RollConfig, entry_dates, trading_dates, spot_by_date):
                 reason = "defensive_roll"
             elif cfg.offensive_delta is not None and d == d and d <= cfg.offensive_delta and rolls < cfg.max_rolls:
                 reason = "offensive_roll"
+            elif cfg.close_below_delta is not None and d == d and d <= cfg.close_below_delta and dte > cfg.close_min_dte:
+                reason = "exit_low_delta"
+            elif cfg.close_above_delta is not None and d == d and d >= cfg.close_above_delta:
+                reason = "exit_high_delta"
             if reason is None:
                 values.append((cid, date, realized + (open_px - row["mid"]) * q))
                 pos += 1
@@ -187,7 +212,7 @@ def simulate(puts, cfg: RollConfig, entry_dates, trading_dates, spot_by_date):
             clegs.append(_leg(cid, open_date, date, exp, strike, open_px, buy(row), open_delta, d, reason, q, fee))
             realized += clegs[-1]["pnl"]
             nxt = None
-            if reason != "exit":
+            if reason in ("defensive_roll", "offensive_roll", "time_roll"):
                 day = puts.loc[date]
                 if reason == "time_roll" and cfg.time_roll_same_strike:
                     nxt = _pick(day, cfg, date, strike)
@@ -205,6 +230,7 @@ def simulate(puts, cfg: RollConfig, entry_dates, trading_dates, spot_by_date):
             values.append((cid, date, realized + (open_px - nxt["mid"]) * q))
             pos += 1
         legs.extend(clegs)
+        frees.append(free if free is not None else clegs[-1]["close_date"])
         first, final = clegs[0], clegs[-1]
         camps.append({"campaign_id": cid, "entry_date": first["open_date"], "exit_date": final["close_date"],
                       "days": (final["close_date"] - first["open_date"]).days, "n_legs": len(clegs),
@@ -257,7 +283,7 @@ class RollEngine(Engine):
         td = p.get("target_delta", DEFAULTS["target_delta"])
         if not (isinstance(td, (int, float)) and 0 < td < 1):
             errors.append("target_delta is an absolute put delta between 0 and 1, e.g. 0.3")
-        for k in ("defensive_delta", "offensive_delta"):
+        for k in ("defensive_delta", "offensive_delta", "close_below_delta", "close_above_delta"):
             v = p.get(k)
             if v is not None and not (isinstance(v, (int, float)) and 0 < v < 1):
                 errors.append(f"{k} is an absolute delta between 0 and 1")
@@ -265,6 +291,13 @@ class RollEngine(Engine):
             errors.append("defensive_delta must be above target_delta (it fires when the put is tested)")
         if p.get("offensive_delta") is not None and p["offensive_delta"] >= td:
             errors.append("offensive_delta must be below target_delta (it fires when the put has decayed)")
+        if p.get("close_below_delta") is not None and p["close_below_delta"] >= td:
+            errors.append("close_below_delta must be below target_delta (it fires when the put has decayed)")
+        if p.get("close_above_delta") is not None and p["close_above_delta"] <= td:
+            errors.append("close_above_delta must be above target_delta (it fires when the put is tested)")
+        mo = p.get("max_open")
+        if mo is not None and not (isinstance(mo, int) and mo >= 1):
+            errors.append("max_open is a whole number of campaigns, 1 or more")
         if p.get("exit_dte", DEFAULTS["exit_dte"]) >= p.get("entry_dte", DEFAULTS["entry_dte"]):
             errors.append("exit_dte must be below entry_dte")
         if not 0 <= float(p.get("fill_ratio", DEFAULTS["fill_ratio"])) <= 1:
@@ -301,13 +334,16 @@ class RollEngine(Engine):
                                 warnings=["no trading days inside [start, end]", *warns])
         entries = self._entries(spec, p, window)
         legs, camps, values = simulate(puts, cfg, entries, trading, spot)
+        skipped = len(entries) - len(camps)
         last = max([c["exit_date"] for c in camps] + [window[-1]])
         cal = trading[(trading >= window[0]) & (trading <= last)]
         equity = daily_equity(values, cal, float(p["capital"]))
         trades = pd.DataFrame(camps) if camps else pd.DataFrame({"pnl": []})
         if legs:
             pd.DataFrame(legs).to_parquet(workdir / "legs.parquet", index=False)
-        notes = [f"policy {cfg.label()}; {len(entries)} entry dates; equity marked to market daily at mid",
+        notes = [f"policy {cfg.label()}; {len(entries)} entry dates, {len(camps)} campaigns"
+                 + (f" ({skipped} skipped: max_open or no put to sell)" if skipped else "")
+                 + "; equity marked to market daily at mid",
                  f"fills: {cfg.fill_ratio:.0%} of the half-spread on every sale and buy-back"
                  + (f", commission {cfg.commission} per contract per side" if cfg.commission else ", no commission")]
         if roots_of(p) is None or "SPX" in (roots_of(p) or ()):
