@@ -11,12 +11,11 @@ ID_RE = re.compile(r"^(_|[a-z0-9][a-z0-9_\-]*)/[a-z0-9][a-z0-9_\-]{0,47}$")
 
 
 def _study_dirs(home: Path):
-    """(id, folder): project studies as <project>/<name>, the rest as _/<name>."""
-    home = Path(home)
-    for f in sorted((home / "projects").glob("*/strategies/*/strategy.json")):
-        yield f"{f.parents[2].name}/{f.parent.name}", f.parent
-    for f in sorted((home / "options" / "studies").glob("*/strategy.json")):
-        yield f"_/{f.parent.name}", f.parent
+    """(id, folder): option studies in projects as <project>/<name>, the rest as _/<name> (factor strategies,
+    which share the record, belong to the factor plugin's tab)."""
+    from sophie_option_research.study import study_dirs
+
+    return study_dirs(home)
 
 
 def _status(home: Path) -> list[dict]:

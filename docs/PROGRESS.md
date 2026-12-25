@@ -2,6 +2,13 @@
 
 Newest first. Each entry: what changed, how it was verified, what is next.
 
+## 2026-12-24 — 0.1.1: studies use SOPHIE's shared study record
+
+- `study.py` is now a subclass of SOPHIE's `sophie_code.quant.study.Study` (core v0.27.5), the same lifecycle,
+  moved there unchanged so sophie-factor-research's strategies reuse it. Records are stamped `kind: "options"`; the
+  Options tab lists only option studies (`study_dirs`), so factor strategies in the same project stay out of it.
+- Verified: the 18 tests pass in this repo's own environment against SOPHIE from GitHub.
+
 ## 2026-12-24 — 0.1.0: the standalone platform becomes a SOPHIE plugin
 
 **What changed**
