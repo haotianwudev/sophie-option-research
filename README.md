@@ -11,8 +11,10 @@ A separate package found by SOPHIE through entry points, installed as sophie-cod
 | entry point | what |
 |---|---|
 | `sophie_code.plugins` → `options` | the `option_*` tools, `/options`, a prompt section |
-| `sophie_code.quant_engines` → `options_roll` | short-put campaigns with defensive / offensive / time rolls, early closes by delta (`close_below_delta`, `close_above_delta`) a cap on open campaigns (`max_open`, a number or an expression over `features` such as `"1 + (vix >= 15)"`) and
-per-campaign sizing (`size`, e.g. `"1 - vix_rank"`; `size_round` "contracts" for whole contracts), marked to market daily |
+| `sophie_code.quant_engines` → `options_roll` | short-put or short-call campaigns (`option_type`) with defensive / offensive / time rolls, early closes by delta (`close_below_delta`, `close_above_delta`) a cap on open campaigns (`max_open`, a number or an expression over `features` such as `"1 + (vix >= 15)"`) and
+per-campaign sizing (`size`, e.g. `"1 - vix_rank"`; `size_round` "contracts" for whole contracts), rolls gated by an
+expression (`roll_if`, e.g. `"vix > 15"`: else close), a wait after any roll (`roll_cooldown_days`) and a Reg T margin
+cap (`max_margin`, a share of equity), marked to market daily |
 | `sophie_code.viewer_tabs` → `options` | the viewer's **Options** tab: studies and their records, chain coverage and freshness |
 
 Until 2026-12 this repo was a standalone platform (9 notebooks, `src/lab/`, a FastAPI + Next.js viewer, a parquet

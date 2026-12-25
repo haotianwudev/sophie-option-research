@@ -2,6 +2,32 @@
 
 Newest first. Each entry: what changed, how it was verified, what is next.
 
+## 2026-12-25 — 0.2.7: options_roll sells calls, gates rolls (`roll_if`), waits after rolls, caps Reg T margin (options_roll/3)
+
+From SOPHIE's proposal 20261225-160200 (project spx-write-rules: vix-level-2010 and call-trend-filter-v2 had to use
+proxies or the closed-trade engine; rules A2-call and A3 could not be tested). Its sizing half (`size`, an
+expression `max_open`) shipped in 0.2.6 (options_roll/2), which had no entry here.
+- **`option_type: "call"`:** one side of the chain is loaded; every rule reads |delta|, so a defensive roll of a
+  call re-sells `target_delta` further out: up and out, a debit allowed. Expiry settles at max(spot - K, 0).
+- **`roll_if`:** an expression over `features` read on the day a roll fires; false (or no row) closes the leg
+  (`no_roll`). A2 for calls: `"defensive_delta": 0.5, "roll_if": "vix > 15"`.
+- **`roll_cooldown_days`:** no new campaign within N calendar days after any roll (A3: 14).
+- **`max_margin`:** skip an entry when the Reg T margin (premium + max(15% spot - OTM, 10% of strike / spot)) of every
+  open leg plus the new one passes that share of equity at the entry (capital + every campaign's value then);
+  `max_margin_share` and each campaign's `margin_share` are reported, and a warning gives one contract's margin.
+- Notes count skipped entries by rule (max_open, roll_cooldown, size, max_margin, nothing_to_sell, no_quotes).
+  Engine options_roll/3; put results without the new params are unchanged.
+
+**Live (spx_chain SPXW, weekly entries 2024-01-02 to 2026-11-30, 0.20 delta, 30 DTE, to 1 DTE, 1 contract on 100k):**
+- Calls held: total -96%, max DD -193% (run c28975841549). With A2 (roll at 0.5 delta if VIX > 15, else close) and
+  A3 (14 days): 34 rolls, 17 closes, total -38%, max DD -97%, Sharpe 0.47 -> 0.64 (1489eb9cfcef). One contract a week
+  on 100k is far over-levered either way; the comparison is the point.
+- Puts: no cap Sharpe 0.21, max DD -124%; `max_margin` 1.5 Sharpe 0.73, DD -78%, 78 of 151 entries skipped. At 0.5
+  nothing starts: one SPX contract needs ~74k of Reg T margin.
+
+**Verified:** 30 tests (new: calls sold above spot and rolled up, roll_if, cooldown, margin cap and its warning,
+param checks); the five live runs above.
+
 ## 2026-12-25 — 0.2.5: option_study checks every variant first; `features` alone allowed (SOPHIE 0.28.17)
 
 - `option_study` create and in_sample pass `check` (SOPHIE's `runner.check_spec`): every variant's spec is checked

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from conftest import DAYS, pd
+from conftest import DAYS, pd, spot_path
 
 from sophie_option_research import data
 from sophie_option_research.features import build_features, rolling_percentile
@@ -198,3 +198,80 @@ def test_features_carry_the_rolling_signal_columns():
     for c in ("ret_126d", "rsi12_chg_3d", "rsi6_max_5d", "rsi12_min_10d", "rsi6_min_5d", "vix_max_10d", "vix_ratio_max_10d"):
         assert c in f.columns and f[c].notna().any(), c
     assert f["ret_126d"].iloc[-1] == pytest.approx(f["spx_close"].iloc[-1] / f["spx_close"].iloc[-127] - 1)
+
+
+# ---- calls, roll_if, roll cooldown, Reg T margin (SOPHIE's proposal 20261225-160200) -----------------------------
+
+def _legs(home, r):
+    from sophie_code.quant.store import RunStore
+
+    return pd.read_parquet(RunStore(home).folder(r["run_id"]) / "legs.parquet")
+
+
+def test_short_calls_are_sold_out_of_the_money_and_rolled_up_in_the_rally(home):
+    from sophie_code.quant.store import RunStore
+
+    r = run(home, option_type="call", defensive_delta=0.33)  # the fixture rallies 10% in the first half: calls get tested
+    m, t = r["metrics"], RunStore(home).trades(r["run_id"])
+    assert m["campaigns"] >= 8 and m["defensive_rolls"] > 0 and r["notes"][0].startswith("policy call:")
+    legs = _legs(home, r)
+    spot = dict(zip(DAYS, spot_path()))
+    first = legs.groupby("campaign_id").first()
+    assert (first["strike"] > first["open_date"].map(spot)).all()          # calls at 0.30 delta: above spot
+    rolled = legs[legs["close_reason"] == "defensive_roll"]
+    nxt = legs.loc[rolled.index + 1]
+    assert (nxt["strike"].to_numpy() > rolled["strike"].to_numpy()).all()   # rolled up (and out)
+    eq = RunStore(home).equity(r["run_id"])
+    assert eq.iloc[-1] == pytest.approx(100_000 + t["pnl"].sum(), abs=1e-6)
+
+
+def test_roll_if_closes_instead_of_rolling_when_false(home):
+    calm = run(home, option_type="call", defensive_delta=0.33, features="spx_features", roll_if="vix > 20")
+    hot = run(home, option_type="call", defensive_delta=0.33, features="spx_features", roll_if="vix > 15")
+    always = run(home, option_type="call", defensive_delta=0.33)
+    assert calm["metrics"]["exit_reasons"].get("no_roll", 0) > 0
+    assert calm["metrics"]["defensive_rolls"] < always["metrics"]["defensive_rolls"]
+    vix_hot = DAYS[len(DAYS) // 2]  # the fixture's VIX is 16, then 26 from mid-year: rolls left only where VIX > 20
+    assert (_legs(home, calm).query("close_reason == 'defensive_roll'")["close_date"] >= vix_hot).all()
+    assert hot["metrics"]["defensive_rolls"] == always["metrics"]["defensive_rolls"] > 0   # VIX 16+: every roll allowed
+    assert "roll_if[vix > 20]" in calm["notes"][0]
+
+
+def test_roll_cooldown_blocks_new_sales_after_a_roll(home):
+    from sophie_code.quant.store import RunStore
+
+    free = run(home, entry_frequency="W-MON", defensive_delta=0.35)
+    cool = run(home, entry_frequency="W-MON", defensive_delta=0.35, roll_cooldown_days=14)
+    assert cool["metrics"]["campaigns"] < free["metrics"]["campaigns"] and "roll_cooldown" in cool["notes"][0]
+    rolls = _legs(home, cool).query("close_reason == 'defensive_roll'")["close_date"]
+    entries = RunStore(home).trades(cool["run_id"])["entry_date"]
+    assert len(rolls) and not any(0 <= (e - r).days < 14 for e in entries for r in rolls)
+
+
+def test_max_margin_caps_entries_by_reg_t_margin(home):
+    from sophie_option_research.roll import regt_margin
+    from sophie_code.quant.store import RunStore
+
+    assert regt_margin("put", 3500, 4000, 10.0) == pytest.approx(10 + max(0.15 * 4000 - 500, 350))
+    assert regt_margin("call", 4200, 4000, 5.0) == pytest.approx(5 + max(0.15 * 4000 - 200, 400))
+    free = run(home, entry_frequency="W-MON", exit_dte=0)
+    capped = run(home, entry_frequency="W-MON", exit_dte=0, max_margin=1.5)  # ~37k of margin a contract: ~4 open
+    m = capped["metrics"]
+    assert m["campaigns"] < free["metrics"]["campaigns"] and 0 < m["max_margin_share"] <= 1.5
+    t = RunStore(home).trades(capped["run_id"])
+    assert (t["margin_share"] <= 1.5).all() and any("max_margin" in n for n in capped["notes"])
+    none = run(home, entry_frequency="W-MON", exit_dte=0, max_margin=0.2)  # one contract needs more than 20k
+    assert none["metrics"].get("campaigns") is None and any("no campaign could start" in w for w in none["warnings"])
+    assert max(((t["entry_date"] <= d) & (t["exit_date"] > d)).sum() for d in t["entry_date"]) < \
+        max(((tf["entry_date"] <= d) & (tf["exit_date"] > d)).sum() for tf in [RunStore(home).trades(free["run_id"])]
+            for d in tf["entry_date"])
+
+
+def test_new_params_are_checked(home):
+    from sophie_code.quant import runner
+
+    for params, msg in [({"option_type": "straddle"}, "option_type"), ({"roll_cooldown_days": 0}, "roll_cooldown_days"),
+                        ({"max_margin": -1}, "max_margin"), ({"roll_if": "vix > 15"}, "roll_if as an expression needs features"),
+                        ({"roll_if": 1}, "roll_if is an expression")]:
+        with pytest.raises(runner.RunError, match=msg):
+            runner.run_spec(home, {**ROLL, "params": {**ROLL["params"], **params}})
