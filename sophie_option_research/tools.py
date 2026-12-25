@@ -7,6 +7,7 @@ import json
 
 ASK_BEFORE = ["option_data_refresh", "option_publish"]
 STUDY_ACTIONS = ("list", "create", "in_sample", "walk_forward", "holdout", "report")
+STUDY_ENGINES = ("options", "options_roll")  # an option study tests an option strategy; other engines have their own tools
 
 
 def _md_table(df, floatfmt: str = ".3f") -> str:
@@ -191,6 +192,11 @@ def make_tools(home, settings) -> list:
             if action not in STUDY_ACTIONS:
                 return f"Error: action is one of {', '.join(STUDY_ACTIONS)}"
             if action == "create":
+                engine = (base or {}).get("engine", "")
+                if engine not in STUDY_ENGINES:
+                    return (f"Error: an option study's base spec uses an option engine ({', '.join(STUDY_ENGINES)}), not "
+                            f"{engine or 'none'!r}." + (" A factor long/short strategy (qlib_ls) is factor_strategy(action="
+                                                        "'create', ...)." if engine == "qlib_ls" else ""))
                 st = study.Study.create(base_dir, name, hypothesis, base or {}, variants or {}, kill or [],
                                         holdout_start, grid)
                 write_record(st)

@@ -218,6 +218,10 @@ def test_plugin_loads_with_its_tools_and_replies_with_next_steps(home, settings)
     assert "Next: option_study(action='in_sample'" in out
     assert "| all |" not in out and "s1 [proposed]" in tools["option_study"].invoke({"action": "list"})
     assert "Error" in tools["option_study"].invoke({"action": "holdout", "name": "s1"})
+    wrong = tools["option_study"].invoke({"action": "create", "name": "s2", "hypothesis": "Reversal earns a spread in large caps.",
+                                          "base": {**OPT, "engine": "qlib_ls", "end": "2021-12-31"}, "kill": KILL,
+                                          "holdout_start": "2021-10-01"})
+    assert wrong.startswith("Error: an option study") and "factor_strategy" in wrong
 
 
 def test_options_command_lists_studies_and_shows_a_record(settings, tmp_path):

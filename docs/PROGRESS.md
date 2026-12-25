@@ -2,6 +2,13 @@
 
 Newest first. Each entry: what changed, how it was verified, what is next.
 
+## 2026-12-24 — 0.1.2: an option study refuses a non-option engine
+
+- `option_study(action="create")` needs an `options` or `options_roll` base spec; a `qlib_ls` spec is refused with a
+  pointer to `factor_strategy`. Found live: SOPHIE filed a factor strategy as an option study (kind options, the
+  option record format) because nothing stopped her.
+- Verified: the tool test covers the refusal; the suite passes.
+
 ## 2026-12-24 — 0.1.1: studies use SOPHIE's shared study record
 
 - `study.py` is now a subclass of SOPHIE's `sophie_code.quant.study.Study` (core v0.27.5), the same lifecycle,
