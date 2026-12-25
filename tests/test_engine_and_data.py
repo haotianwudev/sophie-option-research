@@ -1,0 +1,104 @@
+"""The options_roll engine (rolls, daily marks, fills) and the data layer (features, caches, refresh)."""
+
+from __future__ import annotations
+
+import pytest
+
+from conftest import DAYS, pd
+
+from sophie_option_research import data
+from sophie_option_research.features import build_features, rolling_percentile
+
+ROLL = {"name": "roll", "engine": "options_roll", "data": "spx_chain", "start": "2021-01-04", "end": "2021-11-30",
+        "params": {"target_delta": 0.3, "entry_dte": 45, "exit_dte": 21, "root": "SPXW", "fill_ratio": 0.0}}
+
+
+# ---- features and caches -------------------------------------------------------------------------
+
+def test_features_use_no_future_data():
+    market = pd.DataFrame({"date": DAYS, "close": [3700 + i for i in range(len(DAYS))],
+                           "vix": [15 + (i % 7) for i in range(len(DAYS))]})
+    full = build_features(market)
+    cut = build_features(market.iloc[:150])
+    cols = [c for c in cut.columns if c not in ("date", "term_slope", "atm_iv", "atm_iv_rank")]
+    pd.testing.assert_frame_equal(full.iloc[:150][cols].reset_index(drop=True), cut[cols].reset_index(drop=True))
+    assert rolling_percentile(pd.Series(range(300)), 252).iloc[-1] == 1.0
+
+
+def test_a_cache_never_shrinks(tmp_path):
+    f = tmp_path / "x.parquet"
+    data.merge_cache(f, pd.DataFrame({"date": DAYS[:100], "close": 1.0}))
+    out = data.merge_cache(f, pd.DataFrame({"date": DAYS[99:100], "close": 2.0}))  # a source that answers one row
+    assert len(out) == 100 and out.iloc[-1]["close"] == 2.0 and len(pd.read_parquet(f)) == 100
+
+
+def test_refresh_builds_features_benchmarks_and_coverage(home, monkeypatch):
+    import json
+
+    from sophie_code.quant import datasets
+
+    closes = lambda n0: pd.DataFrame({"date": DAYS, "close": [n0 + i for i in range(len(DAYS))]})  # noqa: E731
+    monkeypatch.setitem(data.SOURCES, "yahoo", lambda t: closes({"^GSPC": 3700, "^VIX": 15, "^VIX3M": 17}[t]))
+    monkeypatch.setitem(data.SOURCES, "cboe", lambda sym: closes(1000))
+    out = data.refresh(home)
+    assert out["spx_features"]["end"] == "2021-12-31" and out["cboe_put"]["rows"] == len(DAYS)
+    f = datasets.load(datasets.get(home, "spx_features"), home=home)
+    assert f["atm_iv"].between(15, 27).all() and f["atm_iv"].notna().sum() > 200  # from the chain's iv column
+    assert {"vrp_z", "term_slope", "atm_iv_rank"} <= set(f.columns)
+    cov = json.loads(data.coverage_file(home).read_text())
+    assert cov["years"]["2021"]["SPXW"] == len(DAYS) and cov["sources"][0]["source"] == "synthetic"
+    rows = {r["dataset"]: r for r in data.status(home)}
+    assert rows["spx_chain"]["end"] == "2021-12-31" and rows["bxm"]["registered"]
+    again = data.refresh(home)  # incremental ATM IV, nothing lost
+    assert again["spx_features"]["rows"] == out["spx_features"]["rows"]
+
+
+# ---- the roll engine ------------------------------------------------------------------------------
+
+def run(home, **params):
+    from sophie_code.quant import runner
+
+    spec = {**ROLL, "params": {**ROLL["params"], **params}}
+    return runner.run_spec(home, spec)
+
+
+def test_no_roll_campaigns_are_marked_daily(home):
+    from sophie_code.quant.store import RunStore
+
+    r = run(home)
+    m = r["metrics"]
+    assert m["equity_basis"] == "daily" and m["campaigns"] >= 10 and m["exit_reasons"] == {"exit": m["campaigns"]}
+    store = RunStore(home)
+    eq, t = store.equity(r["run_id"]), store.trades(r["run_id"])
+    assert len(eq) > 200 and eq.diff().abs().gt(0).mean() > 0.8      # moves nearly every day, not only at exits
+    assert eq.iloc[-1] == pytest.approx(100_000 + t["pnl"].sum(), abs=1e-6)  # marks end at realised P&L
+    assert (t["n_legs"] == 1).all() and any("marked to market daily" in n for n in r["notes"])
+
+
+def test_defensive_rolls_fire_in_the_sell_off_and_cost_more_to_fill(home):
+    from sophie_code.quant.store import RunStore
+
+    base = run(home)["metrics"]
+    d = run(home, defensive_delta=0.4)  # the synthetic sell-off takes puts to ~0.44 delta
+    m = d["metrics"]
+    assert m["defensive_rolls"] > 0 and m["avg_legs"] > 1 and d["run_id"] != base.get("run_id")
+    legs = pd.read_parquet(RunStore(home).folder(d["run_id"]) / "legs.parquet")
+    assert (legs.loc[legs["close_reason"] == "defensive_roll", "close_abs_delta"] >= 0.4).all()
+    paid = run(home, fill_ratio=1.0)["metrics"]
+    assert paid["total_return"] < base["total_return"]  # crossing the whole spread costs money
+
+
+def test_engine_refuses_bad_params(home):
+    from sophie_code.quant import runner
+
+    for params, msg in [({"defensive_delta": 0.2}, "above target_delta"), ({"offensive_delta": 0.4}, "below target_delta"),
+                        ({"exit_dte": 60}, "below entry_dte"), ({"bogus": 1}, "unknown params"),
+                        ({"fill_ratio": 2}, "half-spread")]:
+        with pytest.raises(runner.RunError, match=msg):
+            runner.run_spec(home, {**ROLL, "params": {**ROLL["params"], **params}})
+
+
+def test_entry_filter_limits_campaign_starts(home):
+    allr = run(home, entry_frequency="W-MON")["metrics"]["campaigns"]
+    some = run(home, entry_frequency="W-MON", features="spx_features", entry_filter="vix > 20")["metrics"]["campaigns"]
+    assert 0 < some < allr

@@ -1,0 +1,41 @@
+[project]
+name = "sophie-option-research"
+version = "0.1.0"
+description = "SPX option strategy research for SOPHIE: features, a daily-marked roll engine, option metrics, walk-forward, meta-labeling, study records and publishing."
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.11"
+# What this package imports itself. It runs with SOPHIE (sophie-code with its quant extra: pandas, pyarrow, duckdb,
+# optopsy, optuna; yfinance through quantstats), which installs it as its `options` extra, so sophie-code is NOT a
+# dependency here (that would be a cycle); it is in the dev group below.
+dependencies = ["lightgbm>=4.3", "scikit-learn>=1.5", "psycopg2-binary>=2.9", "httpx>=0.27", "langchain-core>=1.0"]
+
+[project.urls]
+Repository = "https://github.com/haotianwudev/sophie-option-research"
+SOPHIE = "https://github.com/haotianwudev/sophie-code"
+
+[project.entry-points."sophie_code.plugins"]
+options = "sophie_option_research.plugin:load"
+
+[project.entry-points."sophie_code.quant_engines"]
+options_roll = "sophie_option_research.roll:RollEngine"
+
+[project.entry-points."sophie_code.viewer_tabs"]
+options = "sophie_option_research.viewer:tab"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["sophie_option_research"]
+
+[dependency-groups]
+# Develop and test on its own: SOPHIE from GitHub with its quant extra (datasets, engines, runner, sweeps).
+dev = ["sophie-code[quant]", "pytest>=8"]
+
+[tool.uv.sources]
+sophie-code = { git = "https://github.com/haotianwudev/sophie-code" }
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
