@@ -2,6 +2,16 @@
 
 Newest first. Each entry: what changed, how it was verified, what is next.
 
+## 2026-12-25 — 0.2.5: option_study checks every variant first; `features` alone allowed (SOPHIE 0.28.17)
+
+- `option_study` create and in_sample pass `check` (SOPHIE's `runner.check_spec`): every variant's spec is checked
+  before the study is written and before any variant runs. A bad variant no longer leaves a `proposed` study that
+  cannot run, or an orphan run from the variants before it (vrp-weekly-daily's 5123f57c9115).
+- With SOPHIE 0.28.17, a base spec may set `"features": "spx_features"` once: unfiltered `{}` variants carry it
+  unused. This unblocks spx-write-rules' v3 studies (a2-atm-2010, vrp-weekly-daily, a4-slots-2010, vix-level-2010).
+- Verified: 22 tests against SOPHIE 0.28.17 (the engine test: `features` alone passes, a typo and a filter without
+  features fail).
+
 ## 2026-12-25 — track `uv.lock`; commit pending legacy changes
 
 - `uv.lock` is now tracked, as in the paper and factor repos. It was refreshed with `uv lock` (no upgrades): the only

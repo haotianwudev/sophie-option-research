@@ -105,9 +105,12 @@ def test_engine_refuses_bad_params(home):
                         # the core's check_filter: a broken expression or a non-series dataset stops before the run
                         ({"features": "spx_features", "entry_filter": "no_such_column > 1"}, "entry_filter"),
                         ({"features": "spx_chain", "entry_filter": "vix > 20"}, "series dataset"),
-                        ({"entry_filter": "vix > 20"}, "go together")]:
+                        ({"entry_filter": "vix > 20"}, "needs features"),
+                        ({"features": "spx_featurez"}, "spx_featurez")]:  # features alone is fine, a typo is not
         with pytest.raises(runner.RunError, match=msg):
             runner.run_spec(home, {**ROLL, "params": {**ROLL["params"], **params}})
+    # features without entry_filter: allowed and unused (a study's base sets it for its unfiltered variants too)
+    assert runner.check_spec(home, {**ROLL, "params": {**ROLL["params"], "features": "spx_features"}}) == []
 
 
 def test_entry_filter_limits_campaign_starts(home):

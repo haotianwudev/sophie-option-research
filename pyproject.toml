@@ -1,6 +1,6 @@
 [project]
 name = "sophie-option-research"
-version = "0.2.4"
+version = "0.2.5"
 description = "SPX option strategy research for SOPHIE: features, a daily-marked roll engine, option metrics, walk-forward, meta-labeling, study records and publishing."
 readme = "README.md"
 license = "MIT"

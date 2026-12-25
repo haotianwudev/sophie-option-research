@@ -56,6 +56,9 @@ def make_tools(home, settings) -> list:
         except datasets.DatasetError:
             return None
 
+    def check(spec):  # every variant is checked before a study saves or runs any (SOPHIE 0.28.17+)
+        return runner.check_spec(home, spec) if hasattr(runner, "check_spec") else []
+
     def run_spec(spec):
         return runner.run_spec(home, spec, project=project)
 
@@ -203,13 +206,13 @@ def make_tools(home, settings) -> list:
                             f"{engine or 'none'!r}." + (" A factor long/short strategy (qlib_ls) is factor_strategy(action="
                                                         "'create', ...)." if engine == "qlib_ls" else ""))
                 st = study.Study.create(base_dir, name, hypothesis, base or {}, variants or {}, kill or [],
-                                        holdout_start, grid)
+                                        holdout_start, grid, check=check)
                 write_record(st)
                 return (f"Study {st.data['name']} set up in {st.folder} ({len(st.data['variants'])} variant(s), holdout from "
                         f"{holdout_start}).\nNext: option_study(action='in_sample', name='{st.data['name']}').")
             st = study.Study.load(base_dir, name)
             if action == "in_sample":
-                ids = st.run_in_sample(run_spec)
+                ids = st.run_in_sample(run_spec, check=check)
                 write_record(st)
                 rows = [(v, rid, (store.get(rid) or {}).get("metrics", {})) for v, rid in ids.items()]
                 return ("\n".join(report._table(rows)) + "\nNext: walk_forward (if the study has a grid), then "
