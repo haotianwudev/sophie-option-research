@@ -2,6 +2,13 @@
 
 Newest first. Each entry: what changed, how it was verified, what is next.
 
+## 2026-12-24 — 0.2.1: a stale chain points at the pipeline plugin
+
+- `option_data_status`: when the chain's sync status needs attention, the next step is now the pipeline plugin
+  (sophie-pipeline `plugin/`, SOPHIE's `pipeline` extra): `pipeline_status` / `pipeline_logs`, then
+  `pipeline_dry_run('spx-chain-sync')`, and a real `pipeline_run` only with the user's approval. Without that plugin
+  the message still says to tell the user.
+
 ## 2026-12-24 — 0.2.0: on SOPHIE's plugin kit (sophie-code 0.28.0, PLUGIN_API 1)
 
 **What changed** (sophie-code docs/plans/plugin-kit.md)

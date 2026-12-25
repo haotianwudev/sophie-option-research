@@ -1,3 +1,3 @@
 """sophie-option-research: SOPHIE's SPX option research plugin (see README.md)."""
 
-__version__ = "0.2.0"
+__version__ = "0.2.1"
