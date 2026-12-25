@@ -143,6 +143,54 @@ def test_max_open_caps_overlapping_campaigns(home):
         assert ((t["entry_date"] <= d) & (t["exit_date"] > d)).sum() <= 2
 
 
+def test_size_scales_each_campaign_from_the_features(home):
+    """SOPHIE's proposal 20261225-154757: VIX-based sizing tested directly, not through an entry filter."""
+    from sophie_code.quant.store import RunStore
+
+    base = run(home, entry_frequency="W-MON", features="spx_features")
+    t0 = RunStore(home).trades(base["run_id"]).set_index("entry_date")
+    half = run(home, entry_frequency="W-MON", features="spx_features", size="0.5")
+    t1 = RunStore(home).trades(half["run_id"]).set_index("entry_date")
+    assert (t1["contracts"] == 0.5).all() and len(t1) == len(t0)
+    assert (t1["pnl"] - t0["pnl"] / 2).abs().max() < 1e-6 and (t1["credit"] - t0["credit"] / 2).abs().max() < 1e-6
+    assert half["metrics"]["avg_contracts"] == 0.5 and "size[0.5]" in half["notes"][0]
+
+    # the fixture's VIX steps from 16 to 26, so its percentile is always 1: size by the level here
+    vix = run(home, entry_frequency="W-MON", features="spx_features", size="1 - vix / 40")
+    tv = RunStore(home).trades(vix["run_id"])
+    assert set(tv["contracts"].round(3)) == {0.6, 0.35}                               # per entry day: 1 - 16/40, 1 - 26/40
+    calm = run(home, entry_frequency="W-MON", features="spx_features", size="1.0 * (vix >= 20)")
+    assert 0 < calm["metrics"]["campaigns"] < base["metrics"]["campaigns"]          # size 0 skips the entry
+    whole = run(home, entry_frequency="W-MON", features="spx_features", size="1 - vix / 40", size_round="contracts")
+    tw = RunStore(home).trades(whole["run_id"])
+    assert set(tw["contracts"]) == {1.0} and len(tw) < len(tv)                       # rounded: 0.35 -> 0 skips, 0.6 -> 1
+
+
+def test_max_open_as_an_expression_caps_by_regime(home):
+    from sophie_code.quant.store import RunStore
+
+    two = run(home, entry_frequency="W-MON", exit_dte=0, max_open=2)
+    expr = run(home, entry_frequency="W-MON", exit_dte=0, features="spx_features", max_open="2 + 0 * vix")
+    assert expr["metrics"]["campaigns"] == two["metrics"]["campaigns"]                # same cap, same campaigns
+    regime = run(home, entry_frequency="W-MON", exit_dte=0, features="spx_features", max_open="1 + (vix >= 20)")
+    t = RunStore(home).trades(regime["run_id"])
+    assert set(t["max_open"]) <= {1, 2}
+    for d, cap in zip(t["entry_date"], t["max_open"]):  # never more open than that day's cap
+        assert ((t["entry_date"] <= d) & (t["exit_date"] > d)).sum() <= cap
+
+
+def test_size_and_expression_cap_are_checked_before_the_run(home):
+    from sophie_code.quant import runner
+
+    for params, msg in [({"size": "1 - vix_rank"}, "needs features"),
+                        ({"features": "spx_features", "size": "no_such_column * 2"}, "size"),
+                        ({"features": "spx_features", "size": "0 * vix"}, "0 or less on every date"),
+                        ({"features": "spx_features", "max_open": "0 * vix"}, "below 1 on every date"),
+                        ({"max_open": 0}, "whole number"), ({"size_round": "lots"}, "size_round")]:
+        with pytest.raises(runner.RunError, match=msg):
+            runner.run_spec(home, {**ROLL, "params": {**ROLL["params"], **params}})
+
+
 def test_features_carry_the_rolling_signal_columns():
     market = pd.DataFrame({"date": DAYS, "close": [3700 + 5 * i for i in range(len(DAYS))], "vix": 15.0,
                            "vix3m": 16.0})

@@ -33,21 +33,32 @@ A campaign starts on each entry date (first trading day of each month by default
   `close_min_dte` DTE left (with less, it runs off to expiry); `close_above_delta` closes it once |delta| >= it
   (a stop at the money, ~0.45-0.5). Rolls, when set, are checked first.
 - **cap**: `max_open` skips a scheduled entry while that many campaigns are open. A put in run-off
-  (DTE <= `close_min_dte` and |delta| <= `close_below_delta`) no longer holds its slot.
+  (DTE <= `close_min_dte` and |delta| <= `close_below_delta`) no longer holds its slot. It can be an expression
+  over `features`, read on each entry date: `"1 + (vix >= 15)"` allows 1 open campaign when VIX < 15, else 2.
+- **size**: `size` multiplies `quantity` for the campaign starting that day, an expression over `features`:
+  `"1 - vix_rank"` (Wysocki's continuous VIX sizing), `"0.5 + 0.5 * (vix >= 15)"` (half size when calm). A size of
+  0 or less skips the entry. Fractions are a notional share of a contract; `size_round` "contracts" rounds each
+  campaign to whole contracts instead (then a size under 0.5 skips). Every leg, fill and fee of a campaign scales.
 
 params (defaults): `target_delta` 0.30, `entry_dte` 45, `dte_tolerance` 12, `exit_dte` 21, `defensive_delta`,
-`offensive_delta`, `time_roll_dte`, `close_below_delta`, `close_above_delta`, `max_open` (all off), `close_min_dte` 7,
+`offensive_delta`, `time_roll_dte`, `close_below_delta`, `close_above_delta`, `max_open`, `size` (all off), `close_min_dte` 7,
 `time_roll_same_strike` true, `max_rolls` 4, `min_bid` 0.05,
 `entry_frequency` "MS" (a pandas frequency: "MS" monthly, "W-MON" weekly, "B" every trading day), `entry_filter` +
 `features` (a pandas expression over a series dataset; it keeps the scheduled dates where it holds),
 `fill_ratio` 0.5 (share of the half-spread paid on every fill; 0 = mid), `commission` 0 (per contract, per
-side), `quantity` 1, `capital` 100000, `root`.
+side), `quantity` 1, `size_round` "none", `capital` 100000, `root`. `entry_filter`, `size` and an expression
+`max_open` all read `features` (a series dataset, e.g. "spx_features": vix, vix_rank, rsi12, …).
 
 Example:
 ```json
 {"name": "SPXW 30d put, defensive roll at 0.5", "engine": "options_roll", "data": "spx_chain",
  "start": "2024-01-02", "end": "2026-11-30", "oos_start": "2026-01-02",
  "params": {"target_delta": 0.3, "entry_dte": 45, "exit_dte": 21, "defensive_delta": 0.5, "root": "SPXW"}}
+```
+VIX-sized puts with a regime cap:
+```json
+{"params": {"target_delta": 0.2, "entry_dte": 45, "entry_frequency": "W-MON", "features": "spx_features",
+            "size": "1 - vix_rank", "max_open": "1 + (vix >= 15)", "root": "SPXW"}}
 ```
 Compare variants on the same entries by changing only the roll params. Campaigns overlap (one starts every
 period, each one contract), so equity is the sum of open campaigns; there is no margin model.
@@ -57,8 +68,9 @@ DEFAULTS = {"target_delta": 0.30, "entry_dte": 45, "dte_tolerance": 12, "exit_dt
             "offensive_delta": None, "time_roll_dte": None, "time_roll_same_strike": True, "max_rolls": 4,
             "min_bid": 0.05, "entry_frequency": "MS", "fill_ratio": 0.5, "commission": 0.0, "quantity": 1,
             "capital": 100_000.0, "close_below_delta": None, "close_above_delta": None, "close_min_dte": 7,
-            "max_open": None}
+            "max_open": None, "size": None, "size_round": "none"}
 EXTRA = {"root", "entry_filter", "features"}
+SIZE_ROUND = ("none", "contracts")
 MULTIPLIER = 100
 
 
@@ -80,7 +92,9 @@ class RollConfig:
     close_below_delta: float | None = None
     close_above_delta: float | None = None
     close_min_dte: int = 7
-    max_open: int | None = None
+    max_open: int | str | None = None
+    size: str | None = None
+    size_round: str = "none"
 
     @classmethod
     def from_params(cls, params: dict) -> "RollConfig":
@@ -93,7 +107,9 @@ class RollConfig:
                  f"time@{self.time_roll_dte}dte" if self.time_roll_dte is not None else "",
                  f"close<={self.close_below_delta}" if self.close_below_delta is not None else "",
                  f"stop>={self.close_above_delta}" if self.close_above_delta is not None else "",
-                 f"max{self.max_open}" if self.max_open is not None else ""]
+                 f"max{self.max_open}" if isinstance(self.max_open, int) else
+                 (f"max[{self.max_open}]" if self.max_open else ""),
+                 f"size[{self.size}]" if self.size else ""]
         return "+".join(p for p in parts if p) or "no-roll"
 
 
@@ -135,19 +151,31 @@ def _quote(puts, date, exp, strike):
     return row.iloc[0] if getattr(row, "ndim", 1) > 1 else row
 
 
-def simulate(puts, cfg: RollConfig, entry_dates, trading_dates, spot_by_date):
+def contracts(cfg: RollConfig, size: float | None) -> float:
+    """Contracts for a campaign: `quantity` x `size` (1 without one), rounded when `size_round` is "contracts"."""
+    n = cfg.quantity * (1.0 if size is None else float(size))
+    return float(round(n)) if cfg.size_round == "contracts" else n
+
+
+def simulate(puts, cfg: RollConfig, entry_dates, trading_dates, spot_by_date, sizes=None, caps=None):
     """(legs, campaigns, values). values: rows (campaign_id, date, value), the campaign's value at that close
-    after the day's events: realised P&L so far plus the open leg's mark (premium received minus today's mid)."""
+    after the day's events: realised P&L so far plus the open leg's mark (premium received minus today's mid).
+    sizes / caps: {entry date: size multiplier / max open campaigns} from the `size` / `max_open` expressions
+    (None: fixed quantity / the integer max_open)."""
     legs, camps, values = [], [], []
-    q = cfg.quantity * MULTIPLIER
-    fee = cfg.commission * cfg.quantity
     sell = lambda r: r["mid"] - cfg.fill_ratio * r["half"]  # noqa: E731
     buy = lambda r: r["mid"] + cfg.fill_ratio * r["half"]  # noqa: E731
 
     frees = []  # per campaign, the date its slot frees: its close, or the day it goes into run-off
     for cid, entry in enumerate(entry_dates):
-        if cfg.max_open is not None and sum(f > entry for f in frees) >= cfg.max_open:
+        cap = caps.get(entry) if caps is not None else cfg.max_open
+        if cap is not None and sum(f > entry for f in frees) >= cap:
             continue
+        n = contracts(cfg, sizes.get(entry) if sizes is not None else None)
+        if not n > 0:
+            continue
+        q = n * MULTIPLIER
+        fee = cfg.commission * n
         try:
             day = puts.loc[entry]
         except KeyError:
@@ -237,7 +265,8 @@ def simulate(puts, cfg: RollConfig, entry_dates, trading_dates, spot_by_date):
                       "n_defensive": n_def, "n_offensive": n_off, "n_time": n_time,
                       "credit": sum(x["open_price"] for x in clegs) * q, "pnl": sum(x["pnl"] for x in clegs),
                       "max_abs_delta": float(max_delta), "entry_strike": first["strike"],
-                      "exit_reason": final["close_reason"]})
+                      "exit_reason": final["close_reason"], "contracts": n,
+                      "max_open": None if cap is None else int(cap)})
     return legs, camps, values
 
 
@@ -260,6 +289,33 @@ def daily_equity(values, trading_dates, capital: float):
     return capital + wide.sum(axis=1)
 
 
+def feature_values(home, features: str, expr: str, start=None, end=None) -> dict:
+    """{date: value of `expr`} on the series dataset `features` in [start, end] (dates with a missing value are
+    left out): the per-day numbers behind `size` and an expression `max_open`. Booleans count as 0 / 1."""
+    from sophie_code.quant import datasets
+
+    if home is None:
+        raise ValueError("needs SOPHIE's quant home")
+    src = datasets.get(home, str(features).lower())
+    if src.role != "series":
+        raise ValueError(f"features must be a series dataset; {src.name} is {src.role}")
+    frame = datasets.load(src, start=start, end=end, home=home)
+    vals = frame.eval(str(expr), local_dict={}, global_dict={})
+    if not hasattr(vals, "__len__") or len(vals) != len(frame):  # a constant: the same on every day
+        vals = [vals] * len(frame)
+    out = {}
+    for d, v in zip(frame["date"], vals):
+        try:
+            f = float(v)
+        except (TypeError, ValueError):
+            raise ValueError(f"{expr!r} gives {v!r}, not a number") from None
+        if f == f:
+            out[d] = f
+    if not out:
+        raise ValueError(f"{expr!r} has no value in {src.name} for {start} .. {end}")
+    return out
+
+
 # ---- the engine ----------------------------------------------------------------------------------
 
 class RollEngine(Engine):
@@ -269,7 +325,7 @@ class RollEngine(Engine):
     summary = "short-put campaigns with defensive / offensive / time rolls, marked to market daily (option research plugin)"
 
     def version(self) -> str:
-        return "options_roll/1"
+        return "options_roll/2"  # 2: size and expression max_open (fixed-size results are unchanged)
 
     def guide(self) -> str:
         return GUIDE
@@ -296,8 +352,26 @@ class RollEngine(Engine):
         if p.get("close_above_delta") is not None and p["close_above_delta"] <= td:
             errors.append("close_above_delta must be above target_delta (it fires when the put is tested)")
         mo = p.get("max_open")
-        if mo is not None and not (isinstance(mo, int) and mo >= 1):
-            errors.append("max_open is a whole number of campaigns, 1 or more")
+        if mo is not None and not isinstance(mo, str) and not (isinstance(mo, int) and mo >= 1):
+            errors.append("max_open is a whole number of campaigns, 1 or more, or an expression over features")
+        if p.get("size_round", "none") not in SIZE_ROUND:
+            errors.append(f"size_round is one of {', '.join(SIZE_ROUND)}")
+        for k in ("size", "max_open"):
+            expr = p.get(k)
+            if not isinstance(expr, str):
+                continue
+            if not p.get("features"):
+                errors.append(f"{k} as an expression needs features: the series dataset it reads (e.g. \"spx_features\")")
+                continue
+            try:
+                vals = feature_values(self.home, p["features"], expr, spec.start, spec.end)
+            except Exception as exc:  # noqa: BLE001 - shown to the model as a spec problem
+                errors.append(f"{k}: {exc}")
+                continue
+            if k == "size" and not any(v > 0 for v in vals.values()):
+                errors.append(f"size {expr!r} is 0 or less on every date: no campaign would start")
+            if k == "max_open" and not any(v >= 1 for v in vals.values()):
+                errors.append(f"max_open {expr!r} is below 1 on every date: no campaign would start")
         if p.get("exit_dte", DEFAULTS["exit_dte"]) >= p.get("entry_dte", DEFAULTS["entry_dte"]):
             errors.append("exit_dte must be below entry_dte")
         if not 0 <= float(p.get("fill_ratio", DEFAULTS["fill_ratio"])) <= 1:
@@ -333,7 +407,17 @@ class RollEngine(Engine):
             return EngineResult(equity=pd.Series(dtype=float), trades=pd.DataFrame({"pnl": []}),
                                 warnings=["no trading days inside [start, end]", *warns])
         entries = self._entries(spec, p, window)
-        legs, camps, values = simulate(puts, cfg, entries, trading, spot)
+        sizes = caps = None
+        if isinstance(p.get("size"), str):
+            sizes = feature_values(self.home, p["features"], p["size"], spec.start, spec.end)
+        if isinstance(p.get("max_open"), str):
+            caps = {d: int(v) for d, v in feature_values(self.home, p["features"], p["max_open"], spec.start,
+                                                         spec.end).items()}
+        missing = [d for d in entries if (sizes is not None and d not in sizes) or (caps is not None and d not in caps)]
+        if missing:
+            warns.append(f"{len(missing)} entry dates have no features row (size / max_open unknown): skipped")
+            entries = [d for d in entries if d not in set(missing)]
+        legs, camps, values = simulate(puts, cfg, entries, trading, spot, sizes, caps)
         skipped = len(entries) - len(camps)
         last = max([c["exit_date"] for c in camps] + [window[-1]])
         cal = trading[(trading >= window[0]) & (trading <= last)]
@@ -342,7 +426,7 @@ class RollEngine(Engine):
         if legs:
             pd.DataFrame(legs).to_parquet(workdir / "legs.parquet", index=False)
         notes = [f"policy {cfg.label()}; {len(entries)} entry dates, {len(camps)} campaigns"
-                 + (f" ({skipped} skipped: max_open or no put to sell)" if skipped else "")
+                 + (f" ({skipped} skipped: max_open, size 0 or no put to sell)" if skipped else "")
                  + "; equity marked to market daily at mid",
                  f"fills: {cfg.fill_ratio:.0%} of the half-spread on every sale and buy-back"
                  + (f", commission {cfg.commission} per contract per side" if cfg.commission else ", no commission")]
@@ -353,6 +437,7 @@ class RollEngine(Engine):
         if camps:
             t = trades
             extra = {"campaigns": len(t), "avg_legs": float(t["n_legs"].mean()),
+                     "avg_contracts": float(t["contracts"].mean()),
                      "defensive_rolls": int(t["n_defensive"].sum()), "offensive_rolls": int(t["n_offensive"].sum()),
                      "time_rolls": int(t["n_time"].sum()), "premium_capture": float(t["pnl"].sum() / t["credit"].sum())
                      if t["credit"].sum() else None, "exit_reasons": t["exit_reason"].value_counts().to_dict()}
