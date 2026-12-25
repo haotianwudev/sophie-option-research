@@ -22,9 +22,39 @@ YAHOO_TICKERS = {
 }
 DEFAULT_START = "2009-01-01"  # one year of warm-up before the 2010 chain data
 
+# Symbols sophie-pipeline backfills into Postgres (its `prices` table); these are
+# tried there first. VIX3M/PUT/BXM aren't backfilled, so they stay yfinance-only.
+POSTGRES_SYMBOLS = {"SPX", "VIX"}
+
 
 def _cache_path(symbol: str) -> Path:
     return MARKET_DIR / f"{symbol.lower()}_daily.parquet"
+
+
+def _load_from_postgres(symbol: str) -> Optional[pd.DataFrame]:
+    """Daily OHLCV for SPX/VIX from sophie-pipeline's Postgres `prices` table, or
+    None if unreachable / not populated yet."""
+    try:
+        from .db import get_db_connection
+
+        conn = get_db_connection()
+        try:
+            df = pd.read_sql(
+                "SELECT biz_date AS quote_date, open, high, low, close, volume "
+                "FROM prices WHERE ticker = %s ORDER BY biz_date",
+                conn, params=(symbol,),
+            )
+        finally:
+            conn.close()
+    except Exception:
+        return None
+    if df.empty:
+        return None
+    df.insert(0, "underlying_symbol", symbol)
+    df["quote_date"] = pd.to_datetime(df["quote_date"])
+    for col in ("open", "high", "low", "close"):
+        df[col] = df[col].astype(float)
+    return df
 
 
 def _download(symbol: str, start: str = DEFAULT_START) -> pd.DataFrame:
@@ -48,6 +78,13 @@ def _download(symbol: str, start: str = DEFAULT_START) -> pd.DataFrame:
 
 def load_daily(symbol: str, refresh: bool = False, max_age_days: int = 7) -> pd.DataFrame:
     """Load cached daily OHLCV for SPX or VIX, downloading if missing or stale."""
+    if not refresh and symbol in POSTGRES_SYMBOLS:
+        from_db = _load_from_postgres(symbol)
+        if from_db is not None:
+            age = date.today() - from_db["quote_date"].max().date()
+            if age <= timedelta(days=max_age_days):
+                return from_db
+
     path = _cache_path(symbol)
     if not refresh and path.exists():
         cached = pd.read_parquet(path)
@@ -63,6 +100,14 @@ def load_daily(symbol: str, refresh: bool = False, max_age_days: int = 7) -> pd.
         if symbol == "SPX":
             return spx_from_chains()
         raise
+    if path.exists():
+        # Merge, never replace: Yahoo sometimes returns a truncated history (on 2026-12-24 ^BXM came back
+        # as one row, and overwriting the cache with it erased 17 years). Fresh rows win on shared dates.
+        cached = pd.read_parquet(path)
+        fresh = (
+            pd.concat([cached[~cached["quote_date"].isin(fresh["quote_date"])], fresh], ignore_index=True)
+            .sort_values("quote_date", ignore_index=True)
+        )
     fresh.to_parquet(path, index=False)
     return fresh
 

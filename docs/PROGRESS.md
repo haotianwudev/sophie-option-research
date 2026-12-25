@@ -2,6 +2,17 @@
 
 Newest first. Each entry: what changed, how it was verified, what is next.
 
+## 2026-12-25 — track `uv.lock`; commit pending legacy changes
+
+- `uv.lock` is now tracked, as in the paper and factor repos. It was refreshed with `uv lock` (no upgrades): the only
+  change was this package's own version (0.1.2 -> 0.2.4), so `uv lock --check` passes.
+- Legacy changes left uncommitted earlier, now committed at the user's request:
+  - `legacy/src/lab/market_data.py`: SPX/VIX read from sophie-pipeline's Postgres `prices` table first (yfinance if
+    unreachable or stale); a fresh Yahoo download is merged into the cache instead of replacing it (a truncated
+    ^BXM download on 2026-12-24 had erased 17 years).
+  - `legacy/notebooks/01_data_quality.ipynb`, `03_baseline_backtests.ipynb`: re-run outputs.
+- Verified: 22 tests green; the legacy module compiles; both notebooks are valid JSON.
+
 ## 2026-12-24 — 0.2.4: `rsi{6,12}_min_5d`
 
 - The put ADD rule of project `spx-write-rules` reads "RSI reached its low within the last 5 sessions". 22 tests green.
