@@ -184,7 +184,7 @@ def refresh(home, log=lambda *_: None) -> dict:
         fpath = root / "spx_features.parquet"
     _atomic_parquet(feats, fpath)
     datasets.add(home, FEATURES, str(fpath), "series",
-                 description="SPX daily features (VIX rank, RSI14, VRP, VRP z, term slope, trend, ATM IV and its rank "
+                 description="SPX daily features (VIX rank, RSI 6/12/14, VRP, VRP z, term slope, trend, ATM IV and its rank "
                              "from spx_chain); values known at each close. Built by the option research plugin.")
     out[FEATURES] = {"rows": len(feats), "end": f"{feats['date'].max():%Y-%m-%d}", "path": str(fpath)}
 

@@ -2,6 +2,15 @@
 
 Newest first. Each entry: what changed, how it was verified, what is next.
 
+## 2026-12-24 — 0.2.2: RSI(6) and RSI(12) in spx_features
+
+- `spx_features` gains `rsi6` and `rsi12` (Wilder, same `rsi()` as `rsi14`), so entry filters can use the settings
+  Haotian's SPX writing rules run on (RSI(12) default, RSI(6) his fast setting). `rsi14` and `ML_FEATURES` are
+  unchanged, so stored runs and meta-label inputs stay valid. The columns appear after the next
+  `option_data_refresh` (the matrix is rebuilt whole each time).
+- Verified: offline suite green, new test `test_features_carry_rsi_6_12_14` (bounds; shorter period swings wider).
+- Next: project `spx-write-rules` uses them for its put studies.
+
 ## 2026-12-24 — 0.2.1: a stale chain points at the pipeline plugin
 
 - `option_data_status`: when the chain's sync status needs attention, the next step is now the pipeline plugin

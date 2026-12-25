@@ -25,6 +25,14 @@ def test_features_use_no_future_data():
     assert rolling_percentile(pd.Series(range(300)), 252).iloc[-1] == 1.0
 
 
+def test_features_carry_rsi_6_12_14():
+    close = [3700 + 40 * ((i // 9) % 2) - 20 * (i % 9) for i in range(len(DAYS))]
+    feats = build_features(pd.DataFrame({"date": DAYS, "close": close, "vix": 15.0}))
+    r6, r12, r14 = (feats[c].dropna() for c in ("rsi6", "rsi12", "rsi14"))
+    assert all(((r >= 0) & (r <= 100)).all() for r in (r6, r12, r14))
+    assert r6.std() > r12.std() > r14.std()  # the shorter the period, the wider it swings
+
+
 def test_a_cache_never_shrinks(tmp_path):
     f = tmp_path / "x.parquet"
     data.merge_cache(f, pd.DataFrame({"date": DAYS[:100], "close": 1.0}))
