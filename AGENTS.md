@@ -5,7 +5,7 @@ A SOPHIE plugin (see README.md). Before any change:
 1. Read docs/PLAN.md (what is being built and why) and docs/PROGRESS.md (where work stopped, newest first).
 2. Read sophie-code's docs/DESIGN.md §0, "Rules for changing SOPHIE": they apply here too. In short:
    - every tool reply says what comes next;
-   - SOPHIE's own wiki page about this plugin (sophie-code `docs/sophie-wiki/wiki/quant/option-research.md`,
+   - SOPHIE's own wiki page about this plugin (sophie-code `docs/sophie-wiki/wiki/how-it-works/option-research.md`,
      written through `WikiStore.write_page`) is updated when a change makes it wrong;
    - tests are offline and machine-independent (synthetic chains, no network, no real SOPHIE_HOME);
    - commit only on a green suite, files named, in one chain (`pytest && git add <paths> && git commit && git push`).

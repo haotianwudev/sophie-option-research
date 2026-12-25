@@ -62,7 +62,7 @@ SOPHIE (sophie-code)
 **What she must know** (DESIGN §0 rules 3-5):
 - every tool reply ends with the next step;
 - `/options` leaves a note when it changes something;
-- her wiki gets a page `quant/option-research` and the quant page links to it.
+- her wiki gets a page `how-it-works/option-research` and the quant page links to it.
 
 ## 3. The study record
 
