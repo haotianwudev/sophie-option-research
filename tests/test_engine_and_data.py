@@ -93,7 +93,11 @@ def test_engine_refuses_bad_params(home):
 
     for params, msg in [({"defensive_delta": 0.2}, "above target_delta"), ({"offensive_delta": 0.4}, "below target_delta"),
                         ({"exit_dte": 60}, "below entry_dte"), ({"bogus": 1}, "unknown params"),
-                        ({"fill_ratio": 2}, "half-spread")]:
+                        ({"fill_ratio": 2}, "half-spread"),
+                        # the core's check_filter: a broken expression or a non-series dataset stops before the run
+                        ({"features": "spx_features", "entry_filter": "no_such_column > 1"}, "entry_filter"),
+                        ({"features": "spx_chain", "entry_filter": "vix > 20"}, "series dataset"),
+                        ({"entry_filter": "vix > 20"}, "go together")]:
         with pytest.raises(runner.RunError, match=msg):
             runner.run_spec(home, {**ROLL, "params": {**ROLL["params"], **params}})
 

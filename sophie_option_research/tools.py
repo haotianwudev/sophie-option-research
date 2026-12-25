@@ -3,7 +3,6 @@ option_walk_forward, option_metalabel, option_study, option_publish*. Every repl
 
 from __future__ import annotations
 
-import json
 
 ASK_BEFORE = ["option_data_refresh", "option_publish"]
 STUDY_ACTIONS = ("list", "create", "in_sample", "walk_forward", "holdout", "report")
@@ -40,8 +39,10 @@ def benchmark_sharpe(home, name: str, start: str, end: str):
 
 def make_tools(home, settings) -> list:
     from langchain_core.tools import tool
+    from sophie_code.core.files import atomic_write
     from sophie_code.quant import datasets, runner
     from sophie_code.quant.store import RunStore
+    from sophie_code.quant.walkforward import walk_forward
 
     from sophie_option_research import analysis, data, report, study, validate
     from sophie_option_research.features import COLUMNS, ML_FEATURES
@@ -60,7 +61,7 @@ def make_tools(home, settings) -> list:
 
     def write_record(st) -> str:
         text = report.render(st, store, data.format_status(data.status(home)))
-        (st.folder / "STRATEGY.md").write_text(text, encoding="utf-8")
+        atomic_write(st.folder / "STRATEGY.md", text)
         return text
 
     @tool
@@ -75,7 +76,8 @@ def make_tools(home, settings) -> list:
         if stale or any(r.get("end") and chain.get("end") and r["end"] < chain["end"] for r in rows if r["dataset"] != data.CHAIN):
             nxt.append("option_data_refresh to build or update the features and benchmarks")
         if chain.get("status") and not chain["status"]["ok"]:
-            nxt.append("the chain's own sync status needs attention (sophie-pipeline spx_chain_sync; tell the user)")
+            nxt.append("the chain's own sync status needs attention: tell the user (the scheduled task sophie-spx-chain-sync "
+                       "keeps it current; spx_chain_sync exists only in the sophie-data window)")
         return text + "\nNext: " + ("; ".join(nxt) if nxt else "data is current: option_study to set up a study, or backtest")
 
     @tool
@@ -136,7 +138,7 @@ def make_tools(home, settings) -> list:
         """Rolling walk-forward: for each window the grid is tuned on `train_years` (core sweep, in-sample scoring) and
         the winner judged on the next `test_years`; returns the windows' IS vs OOS table, parameter stability and the
         stitched out-of-sample record. spec: a backtest spec with start and end; grid: like sweep's. Many runs: slow."""
-        res = validate.walk_forward(home, spec, grid, train_years, test_years, objective, project)
+        res = walk_forward(home, spec, grid, train_years, test_years, objective, project)
         import pandas as pd
 
         w = pd.DataFrame(res["windows"]).drop(columns=["run_id"], errors="ignore")
@@ -168,7 +170,8 @@ def make_tools(home, settings) -> list:
     @tool
     def option_study(action: str, name: str = "", hypothesis: str = "", base: dict | None = None,
                      variants: dict | None = None, kill: list | None = None, holdout_start: str = "",
-                     grid: dict | None = None, variant: str = "", train_years: int = 4, test_years: int = 1) -> str:
+                     grid: dict | None = None, variant: str = "", train_years: int = 4, test_years: int = 1,
+                     objective: str = "sharpe") -> str:
         """An option research study, in a fixed order. action:
         - list: the studies and their stage
         - create: name, hypothesis (what should happen and why), base (a backtest spec with engine, data, start, end),
@@ -177,7 +180,8 @@ def make_tools(home, settings) -> list:
           "vs": "cboe_put"}, {"metric": "max_drawdown", "op": ">", "value": -0.3}]), holdout_start (data from here is
           not looked at until the holdout), grid (optional, for walk_forward)
         - in_sample: run every variant up to the day before holdout_start
-        - walk_forward: tune `grid` window by window on the in-sample years (train_years / test_years)
+        - walk_forward: tune `grid` window by window on the in-sample years (train_years / test_years) on `variant`
+          (default: the first), scored by `objective` (sharpe, calmar, …: sweep's objectives)
         - holdout: run ONE `variant` over the whole period with oos_start = holdout_start and apply the kill
           criteria; once per study
         - report: regenerate and show STRATEGY.md
@@ -207,11 +211,11 @@ def make_tools(home, settings) -> list:
                 ids = st.run_in_sample(run_spec)
                 write_record(st)
                 rows = [(v, rid, (store.get(rid) or {}).get("metrics", {})) for v, rid in ids.items()]
-                return ("\n".join(report._table(rows)) + f"\nNext: walk_forward (if the study has a grid), then "
-                        f"holdout with the ONE variant you choose now; the holdout runs once.")
+                return ("\n".join(report._table(rows)) + "\nNext: walk_forward (if the study has a grid), then "
+                        "holdout with the ONE variant you choose now; the holdout runs once.")
             if action == "walk_forward":
-                st.run_walk_forward(lambda s, g, a, b: validate.walk_forward(home, s, g, a, b, project=project),
-                                    train_years, test_years)
+                st.run_walk_forward(lambda s, g, a, b: walk_forward(home, s, g, a, b, objective, project),
+                                    train_years, test_years, variant=variant or None)
                 text = write_record(st)
                 return text.split("## Walk-forward", 1)[-1][:2500] + "\nNext: option_study(action='holdout', variant=...)."
             if action == "holdout":

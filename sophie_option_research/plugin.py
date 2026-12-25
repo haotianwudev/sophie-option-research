@@ -17,47 +17,39 @@ and caveat with the numbers; never compute results yourself or present an in-sam
 
 
 def _command(settings):
-    from sophie_code.extensions.plugins import SlashCommand
+    from sophie_code.extensions.plugins import list_command
 
     from sophie_option_research import study
 
-    def run(app, arg: str):
-        from sophie_code.core.text import numbered
-        from sophie_code.ui.commands import listed_item, show_list
+    def base():  # the plugin is rebuilt when a project opens, so this is the open one's folder
+        return study.root(settings)
 
-        arg = arg.strip()
-        base = study.root(settings)  # the plugin is rebuilt when a project opens, so this is the open one
-        if arg in ("status", "data"):
-            app.submit("Check the option research data with option_data_status and tell me what needs refreshing.",
-                       shown=f"/options {arg}")
-            return
-        name = listed_item(app, "options_listing", arg)
-        if name:
-            f = base / name / "STRATEGY.md"
-            app.markdown(f.read_text(encoding="utf-8") if f.is_file() else f"no record for {name} yet")
-            return
-        rows = study.Study.list(base)
-        app.options_listing = [r["name"] for r in rows]
-        app.pick_command = "/options" if rows else None
-        if not rows:
-            app.info(f"no option studies in {base}: ask SOPHIE to set one up (option_study create)")
-            return
-        show_list(app, numbered([f"{r['name']} · {r['status']} · {r['hypothesis'][:70]}" for r in rows],
-                                "type a number for a study's record · /options status"))
+    def rows(arg):
+        return [(r["name"], f"{r['name']} · {r['status']} · {r['hypothesis'][:70]}") for r in study.Study.list(base())
+                if not arg or arg.lower() in f"{r['name']} {r['status']} {r['hypothesis']}".lower()]
 
-    return SlashCommand("/options", "[n | status]", "option research studies: their stage and records",
-                        run, group="Project & knowledge")
+    def card(name):
+        f = base() / name / "STRATEGY.md"
+        return f.read_text(encoding="utf-8") if f.is_file() else f"no record for {name} yet"
+
+    def status(app):
+        app.submit("Check the option research data with option_data_status and tell me what needs refreshing.",
+                   shown="/options status")
+
+    return list_command("/options", "[n | status | <words>]", "option research studies: their stage and records",
+                        rows=rows, card=card, hint="type a number for a study's record · /options status",
+                        empty="no option studies here: ask SOPHIE to set one up (option_study create)",
+                        actions={"status": status, "data": status})
 
 
 def load(ctx):
-    try:
-        import duckdb  # noqa: F401 - the quant extra
-        import optopsy  # noqa: F401
-    except ImportError:
+    from sophie_code.extensions import plugins
+
+    plugins.require_api(1, "sophie-option-research")
+    if not plugins.needs("duckdb", "optopsy"):  # the quant extra
         return None
-    from sophie_code.extensions.plugins import Plugin
     from sophie_code.quant.home import QuantHome
 
     home = QuantHome.from_settings(ctx.settings)
-    return Plugin(name="option-research", tools=make_tools(home, ctx.settings), ask_before=list(ASK_BEFORE),
-                  prompt=PROMPT, commands=[_command(ctx.settings)])
+    return plugins.Plugin(name="options", tools=make_tools(home, ctx.settings), ask_before=list(ASK_BEFORE),
+                          prompt=PROMPT, commands=[_command(ctx.settings)])

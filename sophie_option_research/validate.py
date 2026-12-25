@@ -1,9 +1,7 @@
 """Validation beyond one in-sample run: rolling walk-forward on the core's sweeps, and ML meta-labeling.
 
-Walk-forward (sophie-option-research `lab/experiments.walk_forward`): for each window, the core sweep tunes the
-grid on the training years only (trials scored before `oos_start`) and reruns the winner with `oos_start` =
-the test year, so every reported out-of-sample number comes from data the choice never saw. The windows'
-test periods stitch into one out-of-sample record.
+Walk-forward is SOPHIE's own since kit 1 (`sophie_code.quant.walkforward`, moved there from here); this module
+re-exports it.
 
 Meta-labeling (`lab/ml.py`): the strategy proposes trades (optopsy `raw=True`: every candidate, no capital
 limits), a LightGBM classifier on entry-day features learns win / lose under purged, embargoed time-series CV
@@ -13,78 +11,15 @@ higher one means leakage). Only out-of-fold scores are used to judge the filter.
 
 from __future__ import annotations
 
-import json
 
 LGB_DEFAULTS = dict(n_estimators=300, learning_rate=0.05, num_leaves=15, min_child_samples=50, subsample=0.8,
                     subsample_freq=1, colsample_bytree=0.8, random_state=42, verbosity=-1)
 TRADE_FEATURES = ["dte_entry", "abs_delta_entry"]
 
 
-# ---- walk-forward --------------------------------------------------------------------------------
+# ---- walk-forward: SOPHIE's core (sophie_code.quant.walkforward), kept importable from here ----------
 
-MIN_TEST_DAYS = 90  # a shorter test period (the stub at the end of the data) says nothing: dropped
-
-
-def windows(start: str, end: str, train_years: int, test_years: int) -> list[tuple[str, str, str]]:
-    """(train_start, test_start, test_end) rolling by test_years, inside [start, end]; a test period shorter than
-    MIN_TEST_DAYS (a stub at the end) is dropped."""
-    import pandas as pd
-
-    s, e = pd.Timestamp(start), pd.Timestamp(end)
-    out, y = [], s.year
-    while True:
-        test_start = pd.Timestamp(year=y + train_years, month=1, day=1)
-        test_end = min(pd.Timestamp(year=y + train_years + test_years - 1, month=12, day=31), e)
-        if test_start > e:
-            break
-        train_start = max(pd.Timestamp(year=y, month=1, day=1), s)
-        if (test_end - test_start).days < MIN_TEST_DAYS:
-            break
-        out.append((f"{train_start:%Y-%m-%d}", f"{test_start:%Y-%m-%d}", f"{test_end:%Y-%m-%d}"))
-        y += test_years
-    return out
-
-
-def walk_forward(home, spec: dict, grid: dict, train_years: int = 4, test_years: int = 1, objective: str = "sharpe",
-                 project: str | None = None, sweep=None, store=None) -> dict:
-    """One core sweep per window. Returns {"windows": [...], "oos": {...}, "stable": {...}}."""
-    import pandas as pd
-    from sophie_code.quant.store import RunStore
-    from sophie_code.quant.sweep import run_sweep
-
-    sweep = sweep or run_sweep
-    store = store or RunStore(home)
-    if not spec.get("start") or not spec.get("end"):
-        raise ValueError("walk-forward needs the spec's start and end")
-    rows, oos_trades = [], []
-    for train_start, test_start, test_end in windows(spec["start"], spec["end"], train_years, test_years):
-        w = {**spec, "start": train_start, "end": test_end, "oos_start": test_start}
-        res = sweep(home, w, grid, oos_start=test_start, objective=objective,
-                    study_name=f"{spec.get('name') or 'wf'}-wf{test_start[:4]}", project=project)
-        final = res.get("final_run") or {}
-        m = final.get("metrics") or {}
-        is_m, oos_m = m.get("in_sample") or {}, m.get("out_of_sample") or {}
-        tr_end = int(test_start[:4]) - 1
-        rows.append({"train": train_start[:4] + (f"-{tr_end}" if tr_end != int(train_start[:4]) else ""), "test": f"{test_start[:4]}"
-                     + (f"-{test_end[:4]}" if test_end[:4] != test_start[:4] else ""),
-                     "best_params": res.get("best_params"), "dsr": res.get("dsr"),
-                     "is_sharpe": is_m.get("sharpe"), "oos_sharpe": oos_m.get("sharpe"),
-                     "oos_return": oos_m.get("total_return"), "oos_trades": oos_m.get("trades"),
-                     "oos_max_drawdown": oos_m.get("max_drawdown"), "run_id": final.get("run_id")})
-        if final.get("run_id"):
-            t = store.trades(final["run_id"])
-            if t is not None and len(t):
-                d = pd.to_datetime(t["entry_date"])
-                oos_trades.append(t[(d >= pd.Timestamp(test_start)) & (d <= pd.Timestamp(test_end))].assign(window=test_start[:4]))
-    stitched = pd.concat(oos_trades, ignore_index=True) if oos_trades else pd.DataFrame({"pnl": []})
-    oos = {"trades": len(stitched), "total_pnl": float(stitched["pnl"].sum()) if len(stitched) else 0.0,
-           "win_rate": float((stitched["pnl"] > 0).mean()) if len(stitched) else None}
-    seen = [json.dumps(r["best_params"], sort_keys=True, default=str) for r in rows if r["best_params"]]
-    stable = {"distinct_winners": len(set(seen)), "windows": len(rows)}
-    decays = [r["is_sharpe"] - r["oos_sharpe"] for r in rows if r["is_sharpe"] is not None and r["oos_sharpe"] is not None]
-    if decays:
-        stable["mean_is_minus_oos_sharpe"] = sum(decays) / len(decays)
-    return {"windows": rows, "oos": oos, "stable": stable, "oos_trades": stitched}
+from sophie_code.quant.walkforward import MIN_TEST_DAYS, walk_forward, windows  # noqa: E402,F401
 
 
 # ---- meta-labeling -------------------------------------------------------------------------------
@@ -139,7 +74,6 @@ def purged_splits(ds, n_splits: int = 5, embargo_days: int = 5):
 def metalabel(ds, features: list[str], n_splits: int = 5, embargo_days: int = 5, seed: int = 0) -> dict:
     """Out-of-fold scores, per-fold AUC, the shuffled-label AUC and baseline vs filtered (score >= median)."""
     import numpy as np
-    import pandas as pd
     from lightgbm import LGBMClassifier
     from sklearn.metrics import roc_auc_score
 

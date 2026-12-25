@@ -1,6 +1,6 @@
 [project]
 name = "sophie-option-research"
-version = "0.1.2"
+version = "0.2.0"
 description = "SPX option strategy research for SOPHIE: features, a daily-marked roll engine, option metrics, walk-forward, meta-labeling, study records and publishing."
 readme = "README.md"
 license = "MIT"
@@ -32,7 +32,7 @@ packages = ["sophie_option_research"]
 
 [dependency-groups]
 # Develop and test on its own: SOPHIE from GitHub with its quant extra (datasets, engines, runner, sweeps).
-dev = ["sophie-code[quant]", "pytest>=8"]
+dev = ["sophie-code[quant]>=0.28.0", "pytest>=8"]
 
 [tool.uv.sources]
 sophie-code = { git = "https://github.com/haotianwudev/sophie-code" }

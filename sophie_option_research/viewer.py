@@ -56,20 +56,7 @@ def api(route: str, qs: dict, home, store) -> tuple[int, object]:
     return 404, {"error": "unknown options route"}
 
 
-BODY = r"""<body>
-<header>
-  <div class="brand"><span class="mark">S</span> SOPHIE Viewer</div>
-  <nav class="tabs">
-    <a id="wikiTab" href="/">Wiki</a>
-    <a href="/sqlite">Data</a>
-    <a id="runsTab" href="/runs">Runs</a>
-    <a href="/projects">Projects</a>
-    <a class="active" href="/options">Options</a>
-  </nav>
-  <span class="pill">read-only</span>
-  <button class="btn sm theme-btn" id="themeBtn" title="Toggle light/dark theme (t)"><span class="ico">◐</span> <span id="themeLabel">Light</span></button>
-</header>
-<div class="layout">
+BODY = r"""<div class="layout">
   <aside>
     <div class="label">Studies</div>
     <div id="list" class="muted">Loading…</div>
@@ -78,32 +65,10 @@ BODY = r"""<body>
   <main id="detail"><div class="card muted">Loading…</div></main>
 </div>
 <script>
-if (!__HAS_WIKI__) document.getElementById("wikiTab").style.display = "none";
-if (!__HAS_RUNS__) document.getElementById("runsTab").style.display = "none";
 __COMMON_JS__
 let DATA = null;
 const STAGES = ["proposed", "in_sample", "walk_forward", "holdout", "accepted", "rejected"];
-function md(text) {  // the record's Markdown: headings, bullets, tables, bold, code; run ids link to the Runs tab
-  const inline = s => esc(s).replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
-    .replace(/`([0-9a-f]{12})`/g, `<a class="link" href="/runs?id=$1"><code>$1</code></a>`).replace(/`([^`]+)`/g, "<code>$1</code>");
-  const out = []; let table = null;
-  for (const line of text.split("\n")) {
-    if (/^\|/.test(line)) {
-      if (/^\|[\s:|-]+\|$/.test(line)) continue;
-      const cells = line.trim().replace(/^\||\|$/g, "").split("|");
-      if (!table) { table = []; out.push("<div class='table-wrap'><table><thead><tr>" + cells.map(c => `<th>${inline(c.trim())}</th>`).join("") + "</tr></thead><tbody>"); }
-      else out.push("<tr>" + cells.map(c => `<td>${inline(c.trim())}</td>`).join("") + "</tr>");
-      continue;
-    }
-    if (table) { out.push("</tbody></table></div>"); table = null; }
-    if (/^# /.test(line)) out.push(`<h2>${inline(line.slice(2))}</h2>`);
-    else if (/^## /.test(line)) out.push(`<h3 style="margin-top:16px">${inline(line.slice(3))}</h3>`);
-    else if (/^- /.test(line)) out.push(`<div style="margin-left:12px">• ${inline(line.slice(2))}</div>`);
-    else if (line.trim()) out.push(`<p>${inline(line)}</p>`);
-  }
-  if (table) out.push("</tbody></table></div>");
-  return out.join("");
-}
+const md = text => mdRender(text);  // the record: the viewer's shared renderer (run ids link to the Runs tab)
 function badge(st) {
   const col = st === "accepted" ? "var(--ok, #3fb950)" : st === "rejected" ? "var(--err, #f85149)" : "var(--accent)";
   return `<span style="font-size:11px;font-weight:700;color:${col}">${esc(st)}</span>`;
@@ -121,7 +86,7 @@ async function show(id) {
   const r = await fetch(`/api/options/one?id=${encodeURIComponent(id)}`).then(x => x.json());
   const el = document.getElementById("detail");
   if (r.error) { el.innerHTML = `<div class="card err">${esc(r.error)}</div>`; return; }
-  const strip = STAGES.map(s => `<span style="padding:2px 7px;border-radius:6px;font-size:11px;${s === r.study.status ? "background:var(--accent-soft);color:var(--accent);font-weight:700" : "color:var(--muted)"}">${esc(s)}</span>`).join("›");
+  const strip = stageStrip(STAGES, r.study.status);
   el.innerHTML = `<div class="card"><div>${strip}</div></div>` +
     `<div class="card" style="margin-top:12px;font-size:13.5px;line-height:1.6">${r.record ? md(r.record) : '<span class="muted">No record yet.</span>'}</div>`;
 }
@@ -158,4 +123,5 @@ init();
 def tab():
     from sophie_code.extensions.viewer import ViewerTab
 
-    return ViewerTab(name="Options", path="/options", body=lambda: BODY, api_prefix="/api/options", api=api)
+    return ViewerTab(name="Options", path="/options", body=lambda: BODY, api_prefix="/api/options", api=api,
+                     shared_header=True)

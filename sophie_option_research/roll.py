@@ -269,8 +269,9 @@ class RollEngine(Engine):
             errors.append("exit_dte must be below entry_dte")
         if not 0 <= float(p.get("fill_ratio", DEFAULTS["fill_ratio"])) <= 1:
             errors.append("fill_ratio is the share of the half-spread paid: 0 (mid) to 1 (bid / ask)")
-        if bool(p.get("entry_filter")) != bool(p.get("features")):
-            errors.append("entry_filter and features go together: a series dataset and an expression over it")
+        from sophie_code.quant.engines.options import check_filter
+
+        errors += check_filter(self.home, p, spec.start, spec.end)
         return errors, warns
 
     def run(self, spec, ds, workdir) -> EngineResult:
@@ -327,7 +328,7 @@ class RollEngine(Engine):
         """The schedule (`entry_frequency`, each date moved to the next trading day) gives the candidate dates;
         `entry_filter` keeps those where it holds. One campaign per remaining date."""
         import pandas as pd
-        from sophie_code.quant import datasets
+        from sophie_code.quant.engines.options import filter_dates
 
         if not len(window):
             return []
@@ -335,8 +336,6 @@ class RollEngine(Engine):
         idx = window.searchsorted(wanted)
         dates = list(window[idx[idx < len(window)]].unique())
         if p.get("entry_filter"):
-            src = datasets.get(self.home, str(p["features"]).lower())
-            frame = datasets.load(src, start=spec.start, end=spec.end)
-            allowed = set(frame.query(str(p["entry_filter"]), local_dict={}, global_dict={})["date"])
+            allowed = filter_dates(self.home, p["features"], p["entry_filter"], spec.start, spec.end)
             dates = [d for d in dates if d in allowed]
         return dates

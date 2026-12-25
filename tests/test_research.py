@@ -199,6 +199,15 @@ def test_viewer_lists_studies_and_refuses_bad_ids(home, settings, tmp_path):
     assert code == 200 and one["record"].startswith("# v-one")
     assert viewer.api("/api/options/one", {"id": ["../etc"]}, settings.home, None)[0] == 400
     assert "/api/options" in viewer.BODY and viewer.tab().path == "/options"
+    # SOPHIE's kit draws the header and renders records: the tab sends only its content
+    from sophie_code.extensions.viewer import COMMON_JS, tab_html
+
+    tab = viewer.tab()
+    page = tab_html(tab.name, tab.body(), active=tab.path)
+    assert tab.shared_header and "<header>" not in viewer.BODY and page.count("<header>") == 1
+    assert '<a class="active"' not in page or 'class="active" href="/options"' in page
+    assert "function md(" not in viewer.BODY and "mdRender(" in viewer.BODY and "stageStrip(" in viewer.BODY
+    assert "function mdRender(" in COMMON_JS
 
 
 def test_plugin_loads_with_its_tools_and_replies_with_next_steps(home, settings):
@@ -211,6 +220,7 @@ def test_plugin_loads_with_its_tools_and_replies_with_next_steps(home, settings)
     assert names == {"option_data_status", "option_data_refresh", "option_metrics", "option_sizing",
                      "option_walk_forward", "option_metalabel", "option_study", "option_publish"}
     assert set(p.ask_before) == {"option_data_refresh", "option_publish"} and p.commands[0].name == "/options"
+    assert p.name == "options"  # the same name as its entry point and SOPHIE's extra
     tools = {t.name: t for t in p.tools}
     assert "Next:" in tools["option_data_status"].invoke({})
     out = tools["option_study"].invoke({"action": "create", "name": "s1", "hypothesis": "Puts sold monthly earn the premium.",

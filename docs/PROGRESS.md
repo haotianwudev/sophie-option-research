@@ -2,6 +2,31 @@
 
 Newest first. Each entry: what changed, how it was verified, what is next.
 
+## 2026-12-24 — 0.2.0: on SOPHIE's plugin kit (sophie-code 0.28.0, PLUGIN_API 1)
+
+**What changed** (sophie-code docs/plans/plugin-kit.md)
+- `plugin.py`: `require_api(1)`, `needs("duckdb", "optopsy")`, `/options` built with the kit's `list_command`
+  (also `/options <words>` to filter); the plugin is named `options`, like its entry point and SOPHIE's extra.
+- `roll.py`: the entry filter is checked and applied by the core's `check_filter` / `filter_dates`, so a broken
+  expression or a non-series `features` dataset is refused before the run (it used to fail mid-run).
+  Results do not change (still `options_roll/1`).
+- Walk-forward is SOPHIE's (`sophie_code.quant.walkforward`; `validate` re-exports it). `option_study` passes
+  `objective` through and takes `variant=` for the walk-forward stage (it used to ignore the objective and
+  always tune the first variant).
+- `STRATEGY.md` is written atomically (`core.files.atomic_write`).
+- The Options tab sends only its content (`shared_header=True`) and uses the viewer's `mdRender` / `stageStrip`.
+- `option_data_status`: when the chain's sync status needs attention, it names the scheduled task
+  `sophie-spx-chain-sync` (spx_chain_sync exists only in the sophie-data window).
+- Dev group pins `sophie-code[quant]>=0.28.0`; ruff F clean.
+
+**Verified**
+- 18 offline tests, with new cases for the roll engine's filter refusals, the shared header and the plugin name.
+- The Options tab served by the real viewer and screenshotted (list, a study's record with its stage strip and
+  linked run ids).
+
+**Next**
+- Installed with SOPHIE as her `options` extra (sophie-code 0.28.1), no longer by hand.
+
 ## 2026-12-24 — 0.1.2: an option study refuses a non-option engine
 
 - `option_study(action="create")` needs an `options` or `options_roll` base spec; a `qlib_ls` spec is refused with a
