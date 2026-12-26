@@ -38,7 +38,7 @@ STRESS_BUDGET = 0.25   # largest drawdown allowed in a stress period, share of s
 BENCH_STRESS = 0.20    # a fully collateralised index position's loss in the down scenario
 # Gate changes are the user's decisions, dated; passes under a gate set changed after seeing results are provisional
 # (the registered forward test still decides acceptance).
-GATE_SET = "2026-12-26b"
+GATE_SET = "2026-12-26c"
 GATE_DECISIONS = [
     {"date": "2026-12-26", "by": "user", "gate_set": "2026-12-26b",
      "change": "dsr_ok threshold lowered from 0.95 to 0.80; the per-strategy beats_spy_stress gate replaced by the "
@@ -46,8 +46,12 @@ GATE_DECISIONS = [
                "crash loss)",
      "note": "decided after seeing the v2 results: passes under this gate set are provisional; the forward test "
              "decides acceptance"},
+    {"date": "2026-12-26", "by": "user", "gate_set": "2026-12-26c",
+     "change": "dsr_ok threshold lowered again, from 0.80 to 0.5; the book-level SPY test kept as in 2026-12-26b",
+     "note": "decided after seeing the re-scored results: anything that passes is provisional, a candidate for the "
+             "forward test, not accepted"},
 ]
-DSR_GATE = 0.80
+DSR_GATE = 0.5
 SPY_MIX_SHARE = 0.25   # the option strategy's (or book's) share of the crash budget in the SPY-plus test
 GATES = {
     "min_trades": "at least 100 campaigns over the full sample",
@@ -63,7 +67,7 @@ GATES = {
                   "has Sortino >= 0 and return >= -5% a year (on stress capital)",
     "stress_periods_ok": f"drawdown inside each stress period within {STRESS_BUDGET:.0%} of capital",
     "latest_era_ok": "Sortino > 0 in the latest era (2022-05+, daily expiries)",
-    "dsr_ok": f"deflated Sharpe > {DSR_GATE} at the project's effective trial count (0.95 until the 2026-12-26 decision)",
+    "dsr_ok": f"deflated Sharpe > {DSR_GATE} at the project's effective trial count (0.95, then 0.80, until the user's 2026-12-26 decisions)",
 }
 
 
@@ -437,7 +441,7 @@ def evaluate(home, run_id: str, n_trials: int = 1, baseline_run: str | None = No
     out["not_run"] = [k for k, v in gates.items() if v is None]
     out["passed"] = all(v is True for v in gates.values())
     out["gate_set"] = GATE_SET
-    out["provisional"] = out["passed"]  # every pass under the 2026-12-26b gates awaits the forward test
+    out["provisional"] = out["passed"]  # every pass under the 2026-12-26b/c gates is a forward-test candidate, not accepted
     return out
 
 

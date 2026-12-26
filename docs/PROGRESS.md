@@ -2,6 +2,13 @@
 
 Newest first. Each entry: what changed, how it was verified, what is next.
 
+## 2026-12-26 — 0.12.0: gate set 2026-12-26c (the user's decision: DSR gate 0.5)
+
+- `DSR_GATE` 0.80 -> 0.5; the book-level SPY test unchanged; recorded in `GATE_DECISIONS` (dated, after seeing the
+  re-scored results). Passes are `provisional`: forward-test candidates, not accepted.
+- Re-scored: two strategies pass every gate once their stressed-fill twins ran (0.40-delta 14-DTE put spread + 0.03
+  wing, DSR 0.65; the same with the wing only when VIX rank < 0.5, DSR 0.78). 62 tests pass.
+
 ## 2026-12-26 — 0.11.0: gate set 2026-12-26b (the user's decision, after seeing the v2 results)
 
 - **`dsr_ok`** now needs a deflated Sharpe above **0.80** (was 0.95), `evaluate.DSR_GATE`.
