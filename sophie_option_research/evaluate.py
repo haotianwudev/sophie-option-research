@@ -34,7 +34,8 @@ GATES = {
     "beats_spy_stress": "return on stress loss above SPY's (annual return / 0.20)",
     "tail_vs_baseline": "worst loss per credit no worse than the family's naked baseline (when one is given)",
     "stressed_fills_positive": "total return still positive with stressed fills (when that run is given)",
-    "regimes_ok": "every VIX-quintile and era regime with >= 30 campaigns: Sortino >= 0 and annual return >= -5%",
+    "regimes_ok": "campaigns grouped by the VIX quintile and the era on their entry day: every group with >= 30 campaigns "
+                  "has Sortino >= 0 and return >= -5% a year (on stress capital)",
     "stress_periods_ok": f"drawdown inside each stress period within {STRESS_BUDGET:.0%} of capital",
     "latest_era_ok": "Sortino > 0 in the latest era (2022-05+, daily expiries)",
     "dsr_ok": "deflated Sharpe > 0.95 at the project's trial count",
@@ -246,15 +247,24 @@ def evaluate(home, run_id: str, n_trials: int = 1, baseline_run: str | None = No
     out["calendar_years"] = years
 
     entry = pd.to_datetime(t["entry_date"])
+    years = max((x.index[-1] - x.index[0]).days / 365.25, 1e-9)
     reg = {}
     for col in ("vix_quintile", "era"):
-        lab = fi[col].reindex(x.index, method="ffill")
+        # campaigns grouped by the regime on their ENTRY day (the pre-registered gate: "every regime with N >= 30
+        # trades"); return per year = their P&L on stress capital / the years the sample spent in that regime
+        day_lab = fi[col].reindex(x.index, method="ffill")
         tlab = fi[col].reindex(entry.values, method="ffill").to_numpy()
         rows = {}
-        for v in sorted(v for v in lab.dropna().unique()):
-            rr = x[lab == v]
-            rows[str(int(v))] = {"campaigns": int((tlab == v).sum()), "days": int(len(rr)), "sortino": sortino(rr),
-                                 "ann_return": float(rr.mean() * TRADING_DAYS) if len(rr) else None}
+        for v in sorted(v for v in pd.unique(tlab) if v == v):
+            sel = tlab == v
+            cr = (pnl[sel] / cap).to_numpy()
+            yrs = max((day_lab == v).sum() / TRADING_DAYS, 1e-9)
+            per_year = len(cr) / yrs
+            down = cr[cr < 0]
+            dd = math.sqrt((down ** 2).sum() / len(cr)) if len(cr) and len(down) else 0.0
+            rows[str(int(v))] = {"campaigns": int(sel.sum()), "years": float(yrs),
+                                 "sortino": float(cr.mean() / dd * math.sqrt(per_year)) if dd > 0 else None,
+                                 "ann_return": float(cr.sum() / yrs)}
         reg[col] = rows
     out["regimes"] = reg
 

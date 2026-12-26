@@ -2,6 +2,14 @@
 
 Newest first. Each entry: what changed, how it was verified, what is next.
 
+## 2026-12-26 — 0.8.1: the regime gate groups campaigns by their entry day (as registered)
+
+- `evaluate.py` first tabulated regimes on daily returns labelled by that day's VIX quintile and era. That version fails
+  every short-volatility strategy by construction (the crash days are the top quintile) and was not the gate the plan
+  registered ("every regime with N >= 30 trades"). Regimes are now campaigns grouped by the VIX quintile and era on their
+  entry day: return per year = their P&L on stress capital / the years the sample spent in that regime; Sortino from the
+  campaign returns. Studies s01 and s03 were re-evaluated (no reruns). With it, top-quintile entries are the best ones.
+
 ## 2026-12-26 — 0.8.0: ideas and sources on every study, the idea register, parent studies (plan release 9)
 
 - **`option_study(create)`** requires `idea` and `sources` (`register.check_sources`: kind paper / book / own, a paper or
