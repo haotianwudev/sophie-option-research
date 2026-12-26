@@ -2,6 +2,21 @@
 
 Newest first. Each entry: what changed, how it was verified, what is next.
 
+## 2026-12-26 — 0.4.0: put and call credit spreads in options_roll (options_roll/6; plan release 4)
+
+- **`wing_delta` / `wing_width`:** every leg of a campaign becomes a vertical on the same expiration: the short at
+  `target_delta`, the long wing further out of the money at that |delta|, or `wing_width` index points away (the nearest
+  listed strike at least that far). Puts give put credit spreads, calls call credit spreads.
+- Rules (defensive / offensive / time rolls, early closes) read the short leg's delta; fills are per leg (sell the
+  short, buy the wing; the reverse to close), marks are short mid minus wing mid (a wing with no bid is marked at 0,
+  `_mark_long`), expiry settles both legs, rolls re-strike both. Reg T margin of a spread = its width. Fees per leg.
+  Entries skip as `no_wing` (no quoted wing) or `no_credit` (net credit under `min_bid`).
+- Records: legs and campaigns carry `wing_strike` / `entry_wing_strike` and `width`; `marks.parquet` adds `wing_strike`,
+  `wing_mark`. Single-leg results are unchanged (the engine version moves to options_roll/6).
+- **Verified:** 41 tests (4 new: a put spread's worst loss stays within the width and beats the naked put in the
+  sell-off, a call spread by wing delta, spread margin = width admits more entries under `max_margin`, param checks).
+- **Next:** release 5 (data features: Cboe vol indices, SPX OHLC, HAR forecast, triggers, events, regimes).
+
 ## 2026-12-26 — 0.3.0: costs, interest and saved daily marks (options_roll/5; plan releases 2 and 3)
 
 Releases 2 and 3 of SOPHIE wiki `how-to-develop/spx-option-writing-research-plan`. Every new param is off by default, so a

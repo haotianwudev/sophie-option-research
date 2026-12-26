@@ -61,6 +61,12 @@ side), `quantity` 1, `size_round` "none", `capital` 100000, `root`. `entry_filte
   spot - OTM, 10% of strike for puts / of spot for calls), per contract, at the entry's spot and each leg's opening
   premium) would pass that share of the equity then, e.g. 0.5. Reported as `max_margin_share`.
 
+- **credit spreads** (options_roll/6): `wing_delta` (the long wing at that |delta|, further out of the money) or
+  `wing_width` (index points beyond the short strike, the nearest listed strike at least that far) turns every leg into
+  a vertical on the same expiration: a put credit spread (`option_type` "put") or a call credit spread ("call").
+  Rules (rolls, closes) read the short leg's delta; fills, marks and expiry use both legs (a wing with no bid is marked
+  at 0); the Reg T margin of a spread is its width; fees are charged per leg. Entries with no quoted wing or a net
+  credit under `min_bid` are skipped (`no_wing`, `no_credit`). Campaign rows carry `entry_wing_strike` and `width`.
 - **costs** (options_roll/5): `commission` and `fees` (exchange + regulatory), each per contract per side (SPX:
   about 0.65 + 0.66); `stress_if`, an expression over `features` (e.g. `"vix > 30"`): fills on those days pay
   `stress_fill_ratio` (default 1.0, the whole half-spread) instead of `fill_ratio`. Judge results at `fill_ratio`
@@ -98,11 +104,11 @@ DEFAULTS = {"target_delta": 0.30, "entry_dte": 45, "dte_tolerance": 12, "exit_dt
             "capital": 100_000.0, "close_below_delta": None, "close_above_delta": None, "close_min_dte": 7,
             "max_open": None, "size": None, "size_round": "none", "option_type": "put", "roll_if": None,
             "roll_cooldown_days": None, "max_margin": None, "fees": 0.0, "interest": None, "stress_if": None,
-            "stress_fill_ratio": 1.0}
+            "stress_fill_ratio": 1.0, "wing_delta": None, "wing_width": None}
 EXTRA = {"root", "entry_filter", "features", "interest_data"}
 INTEREST = ("tbill",)
 MARK_COLUMNS = ["campaign_id", "leg", "date", "expiration", "strike", "mark", "abs_delta", "iv", "spot", "contracts",
-                "quote"]
+                "quote", "wing_strike", "wing_mark"]
 SIZE_ROUND = ("none", "contracts")
 OPTION_TYPES = {"put": "p", "call": "c"}
 MULTIPLIER = 100
@@ -135,6 +141,8 @@ class RollConfig:
     max_margin: float | None = None
     fees: float = 0.0
     stress_fill_ratio: float = 1.0
+    wing_delta: float | None = None
+    wing_width: float | None = None
 
     @classmethod
     def from_params(cls, params: dict) -> "RollConfig":
@@ -153,6 +161,8 @@ class RollConfig:
                  f"roll_if[{self.roll_if}]" if self.roll_if else "",
                  f"cooldown{self.roll_cooldown_days}d" if self.roll_cooldown_days else "",
                  f"margin<={self.max_margin:.0%}" if self.max_margin else ""]
+        if self.wing_delta is not None or self.wing_width is not None:
+            parts.insert(0, f"spread[wing {'d' + str(self.wing_delta) if self.wing_delta is not None else str(self.wing_width) + 'pt'}]")
         side = "" if self.option_type == "put" else "call:"
         return side + ("+".join(p for p in parts if p) or "no-roll")
 
@@ -223,6 +233,16 @@ def _intrinsic(option_type: str, strike: float, spot: float) -> float:
     return max(strike - spot, 0.0) if option_type == "put" else max(spot - strike, 0.0)
 
 
+def _mark_long(row, prev: float) -> tuple[float, str]:
+    """(mark, kind) for an open long wing: the mid; 0 with no bid (it cannot be sold); the previous mark when crossed."""
+    bid, ask = float(row["bid"]), float(row["ask"])
+    if ask < bid:
+        return prev, "crossed"
+    if bid <= 0:
+        return 0.0, "no_bid"
+    return float(row["mid"]), "mid"
+
+
 def _mark(row, prev: float) -> tuple[float, str]:
     """(mark, kind) for an open short leg: the mid; the ask with no bid ("no_bid"); the previous mark when the
     quote is crossed ("crossed")."""
@@ -262,11 +282,41 @@ def simulate(puts, cfg: RollConfig, entry_dates, trading_dates, spot_by_date, si
     roll_dates, open_legs = [], []  # every roll's date; (open, close, strike, units, premium) of every leg
     settled, active = 0.0, []  # the margin cap's equity: closed campaigns' final values; open ones' (dates, values)
     legs, camps, values = [], [], []
-    def note_mark(cid, leg, date, exp, strike, mark, delta, iv, n, kind):
+    def note_mark(cid, leg, date, exp, strike, mark, delta, iv, n, kind, wk=None, wmark=None):
         if mark_rows is not None:
             mark_rows.append((cid, leg, date, exp, float(strike), float(mark), float(delta) if delta == delta else None,
                               None if iv is None or iv != iv else float(iv), float(spot_by_date.get(date, float("nan"))),
-                              float(n), kind))
+                              float(n), kind, wk, None if wmark is None else float(wmark)))
+
+    wing_on = cfg.wing_delta is not None or cfg.wing_width is not None
+
+    def find_wing(date, exp, k):
+        """The long wing for a short at strike k: further OTM on the same expiration, `wing_width` points away (the
+        nearest listed strike at least that far) or the further-OTM strike nearest `wing_delta`; None if none quoted."""
+        try:
+            sub = puts.loc[date].xs(exp, level="expiration")
+        except KeyError:
+            return None
+        sub = sub[(sub["ask"] > 0) & ((sub.index < k) if side == "put" else (sub.index > k))]
+        if sub.empty:
+            return None
+        if cfg.wing_width is not None:
+            target = k - cfg.wing_width if side == "put" else k + cfg.wing_width
+            ok = sub[(sub.index <= target + 1e-9) if side == "put" else (sub.index >= target - 1e-9)]
+            if ok.empty:
+                return None
+            return ok.iloc[-1] if side == "put" else ok.iloc[0]
+        c = sub[sub["abs_delta"].notna()]
+        return None if c.empty else c.iloc[int((c["abs_delta"] - cfg.wing_delta).abs().argmin())]
+
+    def open_price(r, w, d):  # credit per unit: sell the short, buy the wing
+        return sell(r, d) - (buy(w, d) if w is not None else 0.0)
+
+    def close_price(r, w, d):  # debit per unit: buy the short back, sell the wing
+        return buy(r, d) - (sell(w, d) if w is not None else 0.0)
+
+    def leg_margin(k, kw, spot, prem):  # per unit: a vertical's margin is its width (the most it can lose)
+        return abs(k - kw) if kw is not None else regt_margin(side, k, spot, prem)
 
     def ratio(date):  # the share of the half-spread paid: stress days (stress_if true) pay stress_fill_ratio
         return cfg.stress_fill_ratio if stress is not None and stress.get(date, False) else cfg.fill_ratio
@@ -288,7 +338,7 @@ def simulate(puts, cfg: RollConfig, entry_dates, trading_dates, spot_by_date, si
             skip("size")
             continue
         q = n * MULTIPLIER
-        fee = (cfg.commission + cfg.fees) * n
+        fee = (cfg.commission + cfg.fees) * n * (2 if wing_on else 1)
         try:
             day = puts.loc[entry]
         except KeyError:
@@ -298,11 +348,21 @@ def simulate(puts, cfg: RollConfig, entry_dates, trading_dates, spot_by_date, si
         if pick is None:
             skip("nothing_to_sell")
             continue
+        wrow = None
+        if wing_on:
+            wrow = find_wing(entry, pick.name[0], pick.name[1])
+            if wrow is None:
+                skip("no_wing")
+                continue
+            if open_price(pick, wrow, entry) < cfg.min_bid:
+                skip("no_credit")
+                continue
+        wk = float(wrow.name) if wrow is not None else None
         margin = None
         if cfg.max_margin:
             spot = float(spot_by_date.get(entry, pick.get("underlying_price", pick.name[1])))
-            used = sum(u * MULTIPLIER * regt_margin(side, k, spot, prem) for o, c, k, u, prem in open_legs if o <= entry < c)
-            new = n * MULTIPLIER * regt_margin(side, float(pick.name[1]), spot, float(pick["mid"]))
+            used = sum(u * MULTIPLIER * leg_margin(k, kw, spot, prem) for o, c, k, u, prem, kw in open_legs if o <= entry < c)
+            new = n * MULTIPLIER * leg_margin(float(pick.name[1]), wk, spot, float(pick["mid"]))
             import bisect
 
             still = []
@@ -321,46 +381,56 @@ def simulate(puts, cfg: RollConfig, entry_dates, trading_dates, spot_by_date, si
                 continue
             margin = (used + new) / eq
         exp, strike = pick.name[0], pick.name[1]
-        open_date, open_px, open_delta, last = entry, sell(pick, entry), pick["abs_delta"], pick
-        mark = float(pick["mid"])
+        open_date, open_px, open_delta, last, last_w = entry, open_price(pick, wrow, entry), pick["abs_delta"], pick, wrow
+        mark_s, mark_l = float(pick["mid"]), (float(wrow["mid"]) if wrow is not None else 0.0)
+        mark = mark_s - mark_l
         realized = -fee
         rolls = n_def = n_off = n_time = 0
         max_delta = pick["abs_delta"]
         clegs = []
         free = None
         v0 = len(values)
-        values.append((cid, entry, realized + (open_px - pick["mid"]) * q))
-        note_mark(cid, 0, entry, exp, strike, pick["mid"], pick["abs_delta"], _iv(pick), n, "entry")
+        values.append((cid, entry, realized + (open_px - mark) * q))
+        note_mark(cid, 0, entry, exp, strike, mark, pick["abs_delta"], _iv(pick), n, "entry", wk,
+                  mark_l if wk is not None else None)
         pos = trading_dates.searchsorted(entry) + 1
         while True:
             if pos >= len(trading_dates):  # the data ends with the leg open: close at the last quote
-                clegs.append(_leg(cid, open_date, trading_dates[-1], exp, strike, open_px, buy(last, trading_dates[-1]), open_delta,
-                                  last["abs_delta"], "data_end", q, fee))
+                clegs.append(_leg(cid, open_date, trading_dates[-1], exp, strike, open_px,
+                                  close_price(last, last_w, trading_dates[-1]), open_delta, last["abs_delta"], "data_end",
+                                  q, fee, wk))
                 realized += clegs[-1]["pnl"]
                 values.append((cid, trading_dates[-1], realized))
                 break
             date = trading_dates[pos]
             if date >= exp:  # expired: settle at intrinsic on the expiration day's spot
                 s = spot_by_date.get(exp, spot_by_date.get(date, last.get("underlying_price", strike)))
-                clegs.append(_leg(cid, open_date, exp, exp, strike, open_px, _intrinsic(side, strike, float(s)), open_delta,
-                                  last["abs_delta"], "expiry", q, 0.0))
+                settle = _intrinsic(side, strike, float(s)) - (_intrinsic(side, wk, float(s)) if wk is not None else 0.0)
+                clegs.append(_leg(cid, open_date, exp, exp, strike, open_px, settle, open_delta,
+                                  last["abs_delta"], "expiry", q, 0.0, wk))
                 realized += clegs[-1]["pnl"]
                 values.append((cid, date, realized))
                 break
             row = _quote(puts, date, exp, strike)
+            roww = _quote(puts, date, exp, wk) if wk is not None else None
             marks["leg_days"] += 1
-            if row is None:  # no quote today: carry the position at its last mark
+            if row is None or (wk is not None and roww is None):  # no quote today: carry the position at its last mark
                 marks["carried"] += 1
-                note_mark(cid, rolls, date, exp, strike, mark, float("nan"), None, n, "carried")
+                note_mark(cid, rolls, date, exp, strike, mark, float("nan"), None, n, "carried", wk,
+                          mark_l if wk is not None else None)
                 values.append((cid, date, realized + (open_px - mark) * q))
                 pos += 1
                 continue
-            last = row
-            mark, kind = _mark(row, mark)
+            last, last_w = row, roww
+            mark_s, kind = _mark(row, mark_s)
+            if roww is not None:
+                mark_l, wkind = _mark_long(roww, mark_l)
+                kind = kind if kind != "mid" else wkind
+            mark = mark_s - mark_l
             if kind != "mid":
                 marks[kind] += 1
             d = row["abs_delta"]
-            note_mark(cid, rolls, date, exp, strike, mark, d, _iv(row), n, kind)
+            note_mark(cid, rolls, date, exp, strike, mark, d, _iv(row), n, kind, wk, mark_l if wk is not None else None)
             if d == d:
                 max_delta = max(max_delta, d)
             dte = (exp - date).days
@@ -387,7 +457,8 @@ def simulate(puts, cfg: RollConfig, entry_dates, trading_dates, spot_by_date, si
             if reason in ("defensive_roll", "offensive_roll", "time_roll") and roll_ok is not None \
                     and not roll_ok.get(date, False):
                 reason = "no_roll"  # roll_if is false today (or unknown): close instead of re-selling
-            clegs.append(_leg(cid, open_date, date, exp, strike, open_px, buy(row, date), open_delta, d, reason, q, fee))
+            clegs.append(_leg(cid, open_date, date, exp, strike, open_px, close_price(row, roww, date), open_delta, d, reason,
+                              q, fee, wk))
             realized += clegs[-1]["pnl"]
             nxt = None
             if reason in ("defensive_roll", "offensive_roll", "time_roll"):
@@ -395,6 +466,10 @@ def simulate(puts, cfg: RollConfig, entry_dates, trading_dates, spot_by_date, si
                 if reason == "time_roll" and cfg.time_roll_same_strike:
                     nxt = _pick(day, cfg, date, strike)
                 nxt = nxt if nxt is not None else _pick(day, cfg, date)
+            nw = None
+            if nxt is not None and wing_on:
+                nw = find_wing(date, nxt.name[0], nxt.name[1])
+                nxt = nxt if nw is not None else None
             if nxt is None:  # an exit, or nothing to roll into: the campaign ends today
                 values.append((cid, date, realized))
                 break
@@ -405,13 +480,16 @@ def simulate(puts, cfg: RollConfig, entry_dates, trading_dates, spot_by_date, si
             n_time += reason == "time_roll"
             realized -= fee
             exp, strike = nxt.name[0], nxt.name[1]
-            open_date, open_px, open_delta, last = date, sell(nxt, date), nxt["abs_delta"], nxt
-            mark = float(nxt["mid"])
-            values.append((cid, date, realized + (open_px - nxt["mid"]) * q))
-            note_mark(cid, rolls, date, exp, strike, mark, nxt["abs_delta"], _iv(nxt), n, "entry")
+            wk = float(nw.name) if nw is not None else None
+            open_date, open_px, open_delta, last, last_w = date, open_price(nxt, nw, date), nxt["abs_delta"], nxt, nw
+            mark_s, mark_l = float(nxt["mid"]), (float(nw["mid"]) if nw is not None else 0.0)
+            mark = mark_s - mark_l
+            values.append((cid, date, realized + (open_px - mark) * q))
+            note_mark(cid, rolls, date, exp, strike, mark, nxt["abs_delta"], _iv(nxt), n, "entry", wk,
+                      mark_l if wk is not None else None)
             pos += 1
         legs.extend(clegs)
-        open_legs.extend((x["open_date"], x["close_date"], x["strike"], n, x["open_price"]) for x in clegs)
+        open_legs.extend((x["open_date"], x["close_date"], x["strike"], n, x["open_price"], x["wing_strike"]) for x in clegs)
         if cfg.max_margin:
             mine = values[v0:]
             active.append((clegs[-1]["close_date"], [d for _, d, _ in mine], [v for _, _, v in mine]))
@@ -422,15 +500,19 @@ def simulate(puts, cfg: RollConfig, entry_dates, trading_dates, spot_by_date, si
                       "n_defensive": n_def, "n_offensive": n_off, "n_time": n_time,
                       "credit": sum(x["open_price"] for x in clegs) * q, "pnl": sum(x["pnl"] for x in clegs),
                       "max_abs_delta": float(max_delta), "entry_strike": first["strike"],
-                      "exit_reason": final["close_reason"], "contracts": n,
+                      "exit_reason": final["close_reason"], "contracts": n, "entry_wing_strike": first["wing_strike"],
+                      "width": abs(first["strike"] - first["wing_strike"]) if first["wing_strike"] is not None else None,
                       "max_open": None if cap is None else int(cap), "margin_share": margin})
     return legs, camps, values
 
 
-def _leg(cid, open_date, close_date, exp, strike, open_px, close_px, open_delta, close_delta, reason, q, fee) -> dict:
-    """One short-put leg: sold at open_px, bought back (or settled) at close_px; `fee` is the closing commission."""
+def _leg(cid, open_date, close_date, exp, strike, open_px, close_px, open_delta, close_delta, reason, q, fee,
+         wing_strike=None) -> dict:
+    """One leg of a campaign: a short option (or, with `wing_strike`, a vertical: short `strike`, long `wing_strike`)
+    opened at open_px (the net credit per unit), closed or settled at close_px; `fee` is the closing commission."""
     return {"campaign_id": cid, "open_date": open_date, "close_date": close_date, "expiration": exp,
-            "strike": float(strike), "open_price": float(open_px), "close_price": float(close_px),
+            "strike": float(strike), "wing_strike": None if wing_strike is None else float(wing_strike),
+            "open_price": float(open_px), "close_price": float(close_px),
             "open_abs_delta": float(open_delta), "close_abs_delta": float(close_delta), "close_reason": reason,
             "pnl": (open_px - close_px) * q - fee}
 
@@ -506,7 +588,7 @@ class RollEngine(Engine):
     summary = "short-put or short-call campaigns with defensive / offensive / time rolls, marked to market daily (option research plugin)"
 
     def version(self) -> str:
-        return "options_roll/5"  # 5: saved daily marks (marks.parquet), fees, interest on the account, stressed fills (all off by default); 2: size and expression max_open; 3: calls, roll_if, roll_cooldown_days, max_margin (put results unchanged); 4: no-bid legs marked at the ask, crossed quotes carry the last mark
+        return "options_roll/6"  # 6: credit spreads (wing_delta / wing_width); single-leg results unchanged; 5: saved daily marks (marks.parquet), fees, interest on the account, stressed fills (all off by default); 2: size and expression max_open; 3: calls, roll_if, roll_cooldown_days, max_margin (put results unchanged); 4: no-bid legs marked at the ask, crossed quotes carry the last mark
 
     def guide(self) -> str:
         return GUIDE
@@ -536,6 +618,13 @@ class RollEngine(Engine):
                     errors.append(f"interest_data must be a series dataset; {src.name} is {src.role}")
             except _ds.DatasetError:
                 errors.append("interest='tbill' needs the tbill_3m dataset: run option_data_refresh (FRED DTB3)")
+        wd, ww = p.get("wing_delta"), p.get("wing_width")
+        if wd is not None and ww is not None:
+            errors.append("give wing_delta or wing_width, not both")
+        if wd is not None and not (isinstance(wd, (int, float)) and 0 < wd < p.get("target_delta", DEFAULTS["target_delta"])):
+            errors.append("wing_delta is the long wing's |delta|, above 0 and below target_delta (further out of the money)")
+        if ww is not None and not (isinstance(ww, (int, float)) and ww > 0):
+            errors.append("wing_width is the distance in index points from the short strike to the wing, e.g. 50")
         for k in ("fees", "commission"):
             v = p.get(k, 0.0)
             if not (isinstance(v, (int, float)) and v >= 0):

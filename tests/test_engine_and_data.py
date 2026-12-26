@@ -381,3 +381,45 @@ def test_daily_marks_are_saved_per_leg_and_tie_to_the_equity(home):
     assert m["iv"].between(0.1, 0.3).all() and m["abs_delta"].dropna().between(0, 1).all()
     first = m[m["campaign_id"] == t["campaign_id"].iloc[0]]
     assert first["date"].is_monotonic_increasing
+
+
+# ---- options_roll/6: credit spreads -------------------------------------------------------------
+
+def test_put_credit_spread_caps_the_loss_at_the_width(home):
+    from sophie_code.quant.store import RunStore
+
+    naked = run(home, target_delta=0.3)
+    spread = run(home, target_delta=0.3, wing_width=100)
+    store = RunStore(home)
+    tn, ts = store.trades(naked["run_id"]), store.trades(spread["run_id"])
+    legs = pd.read_parquet(store.folder(spread["run_id"]) / "legs.parquet")
+    assert (legs["strike"] - legs["wing_strike"] >= 100).all() and (ts["width"] >= 100).all()
+    assert (ts["credit"] < tn["credit"].iloc[: len(ts)].max()).all()           # the wing costs part of the credit
+    worst = (ts["pnl"] / ts["contracts"]).min()
+    assert worst >= -(ts["width"].max() * 100) - 1e-6                        # never more than the width x 100
+    assert ts["pnl"].min() > tn["pnl"].min()                                  # the sell-off hurts the spread less
+    m = store.frame(spread["run_id"], "marks")
+    assert m["wing_strike"].notna().all() and (m["wing_mark"] >= 0).all() and "spread[wing 100pt]" in spread["notes"][0]
+
+
+def test_call_credit_spread_by_wing_delta(home):
+    from sophie_code.quant.store import RunStore
+
+    r = run(home, option_type="call", target_delta=0.25, wing_delta=0.1)
+    legs = pd.read_parquet(RunStore(home).folder(r["run_id"]) / "legs.parquet")
+    assert (legs["wing_strike"] > legs["strike"]).all() and r["metrics"]["campaigns"] > 0
+
+
+def test_spread_margin_is_the_width(home):
+    r = run(home, target_delta=0.3, wing_width=100, max_margin=0.5, entry_frequency="W-MON")
+    naked = run(home, target_delta=0.3, max_margin=0.5, entry_frequency="W-MON")
+    assert r["metrics"]["campaigns"] > naked["metrics"]["campaigns"]  # 100 points of width needs far less than Reg T
+
+
+def test_spread_params_are_checked(home):
+    from sophie_code.quant import runner
+
+    for bad, msg in (({"wing_delta": 0.1, "wing_width": 50}, "not both"), ({"wing_delta": 0.4}, "below target_delta"),
+                     ({"wing_width": -5}, "wing_width is the distance")):
+        with pytest.raises(runner.RunError, match=msg):
+            run(home, **bad)
