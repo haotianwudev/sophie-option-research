@@ -76,7 +76,20 @@ def render(study, store, data_lines: str = "") -> str:
             "walk_forward": "Walk-forward done; the holdout is next (once).",
             "accepted": "ACCEPTED: the holdout met every kill criterion.",
             "rejected": "REJECTED: the holdout failed a kill criterion."}.get(d["status"], d["status"])
-    L = [f"# {d['name']}", "", f"**Status: {d['status']}.** {head}", "", "## Hypothesis", "", d["hypothesis"], "",
+    L = [f"# {d['name']}", "", f"**Status: {d['status']}.** {head}", ""]
+    if d.get("idea"):
+        L += ["## Idea and sources", "", d["idea"] + (f" (line {d['line']}" if d.get("line") else "")
+              + (f", family {d['family']}" if d.get("family") else "") + (")" if d.get("line") else ""), ""]
+        if d.get("parent"):
+            L += [f"Builds on study **{d['parent']}**: judged on its increment over it.", ""]
+        for s in d.get("sources", []):
+            if s.get("kind") == "own":
+                L.append(f"- own idea: {s.get('reason', '')}")
+            else:
+                L.append(f"- {s['kind']} [[{s['slug']}]] {s.get('where', '')}: {s.get('claim', '')} "
+                         f"({'checked' if s.get('checked') else 'not rechecked'})")
+        L.append("")
+    L += ["## Hypothesis", "", d["hypothesis"], "",
          "## Kill criteria (applied to the holdout's out-of-sample numbers)", ""]
     L += [f"- {k['metric']} {k['op']} {k.get('vs', k.get('value'))}" for k in d["kill"]]
     b = d["base"]

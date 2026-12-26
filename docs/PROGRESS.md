@@ -2,6 +2,18 @@
 
 Newest first. Each entry: what changed, how it was verified, what is next.
 
+## 2026-12-26 — 0.8.0: ideas and sources on every study, the idea register, parent studies (plan release 9)
+
+- **`option_study(create)`** requires `idea` and `sources` (`register.check_sources`: kind paper / book / own, a paper or
+  book `slug` must be a page in the user's wiki, `own` needs a `reason`) and takes `family`, `line` (L1-L9) and
+  `parent`: a child study copies the parent's base spec (its `base` overrides it) and records the lineage; STRATEGY.md
+  shows the idea, the sources with their checked flag, and "Builds on study ...".
+- **`option_register`** (tool) / `register.write_register`: the hub page's "Idea register" table from every record of
+  the project (`strategies/*/strategy.json` and program studies in `studies/*.json`), and optionally the strategy
+  library section.
+- **Verified:** 52 tests (2 new in `tests/test_register.py`; the plugin test now covers the refusal without sources and
+  a child study).
+
 ## 2026-12-26 — 0.7.0: price exits, roll targets, kill switch, month-loss pause (options_roll/7; plan release 7)
 
 - **Exits:** `take_profit` (P&L >= that share of the leg's credit), `stop_multiple` (mark >= k x credit), `buyback_price`

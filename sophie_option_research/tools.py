@@ -175,10 +175,15 @@ def make_tools(home, settings) -> list:
     def option_study(action: str, name: str = "", hypothesis: str = "", base: dict | None = None,
                      variants: dict | None = None, kill: list | None = None, holdout_start: str = "",
                      grid: dict | None = None, variant: str = "", train_years: int = 4, test_years: int = 1,
-                     objective: str = "sharpe") -> str:
+                     objective: str = "sharpe", idea: str = "", sources: list | None = None, family: str = "",
+                     line: str = "", parent: str = "") -> str:
         """An option research study, in a fixed order. action:
         - list: the studies and their stage
-        - create: name, hypothesis (what should happen and why), base (a backtest spec with engine, data, start, end),
+        - create: idea (the angle, one or two sentences), sources (REQUIRED: [{"kind": "paper" | "book" | "own",
+          "slug": "options-vol/<page>", "where": "Table 2" / "p. 229", "claim": "the number or rule tested",
+          "checked": true | false}]; "own" needs a "reason"), family (short_put, short_call, put_spread, call_spread,
+          ...), line (L1-L9 of the program), parent (an existing study this one adds ONE layer to: its base spec is
+          copied and `base` overrides it), name, hypothesis (what should happen and why), base (a backtest spec with engine, data, start, end),
           variants ({label: param overrides}, e.g. {"all_days": {}, "vrp_rich": {"features": "spx_features",
           "entry_filter": "vrp_z > 0.5"}}), kill (criteria for the holdout, e.g. [{"metric": "sharpe", "op": ">",
           "vs": "cboe_put"}, {"metric": "max_drawdown", "op": ">", "value": -0.3}]), holdout_start (data from here is
@@ -200,13 +205,27 @@ def make_tools(home, settings) -> list:
             if action not in STUDY_ACTIONS:
                 return f"Error: action is one of {', '.join(STUDY_ACTIONS)}"
             if action == "create":
-                engine = (base or {}).get("engine", "")
+                engine = (base or {}).get("engine", "") or (
+                    study.Study.load(base_dir, parent).data["base"].get("engine", "") if parent else "")
                 if engine not in STUDY_ENGINES:
                     return (f"Error: an option study's base spec uses an option engine ({', '.join(STUDY_ENGINES)}), not "
                             f"{engine or 'none'!r}." + (" A factor long/short strategy (qlib_ls) is factor_strategy(action="
                                                         "'create', ...)." if engine == "qlib_ls" else ""))
-                st = study.Study.create(base_dir, name, hypothesis, base or {}, variants or {}, kill or [],
+                from sophie_option_research import register
+
+                problems = register.check_sources(idea, sources, register.wiki_store(settings), line)
+                if problems:
+                    return "Error: " + "; ".join(problems)
+                spec_base = dict(base or {})
+                if parent:
+                    par = study.Study.load(base_dir, parent)
+                    pb = par.data["base"]
+                    spec_base = {**pb, **{k: v for k, v in spec_base.items() if k != "params"},
+                                 "params": {**pb.get("params", {}), **spec_base.get("params", {})}}
+                st = study.Study.create(base_dir, name, hypothesis, spec_base, variants or {}, kill or [],
                                         holdout_start, grid, check=check)
+                st.data.update(idea=idea.strip(), sources=list(sources or []), family=family, line=line, parent=parent)
+                st.save()
                 write_record(st)
                 return (f"Study {st.data['name']} set up in {st.folder} ({len(st.data['variants'])} variant(s), holdout from "
                         f"{holdout_start}).\nNext: option_study(action='in_sample', name='{st.data['name']}').")
@@ -269,5 +288,24 @@ def make_tools(home, settings) -> list:
             return f"Error: {exc}"
         return format_evaluation(e)
 
+    @tool
+    def option_register() -> str:
+        """Rewrite the idea register on the quant-wiki hub (synthesis/spx-option-research-program) from every study record
+        of the open project: idea, line, family, sources (checked or not), status, verdict. Run it after each stage."""
+        from sophie_code.projects.store import ProjectStore
+
+        from sophie_option_research import register
+
+        if not project:
+            return "No project open: the register lists one project's studies."
+        store_w = register.wiki_store(settings)
+        if store_w is None:
+            return "No wiki set up (SOPHIE_WIKI_DIR)."
+        try:
+            n = register.write_register(store_w, ProjectStore(settings.home).dir(project))
+        except ValueError as exc:
+            return f"Error: {exc}"
+        return f"Idea register on {register.HUB} rewritten: {n} studies."
+
     return [option_data_status, option_data_refresh, option_metrics, option_sizing, option_walk_forward,
-            option_metalabel, option_study, option_publish, option_evaluate]
+            option_metalabel, option_study, option_publish, option_evaluate, option_register]

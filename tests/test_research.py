@@ -218,16 +218,31 @@ def test_plugin_loads_with_its_tools_and_replies_with_next_steps(home, settings)
     p = plugin.load(PluginContext(settings=settings, llm=None, cwd=settings.home))
     names = {t.name for t in p.tools}
     assert names == {"option_data_status", "option_data_refresh", "option_metrics", "option_sizing",
-                     "option_walk_forward", "option_metalabel", "option_study", "option_publish", "option_evaluate"}
+                     "option_walk_forward", "option_metalabel", "option_study", "option_publish", "option_evaluate",
+                     "option_register"}
     assert set(p.ask_before) == {"option_data_refresh", "option_publish"} and p.commands[0].name == "/options"
     assert p.name == "options"  # the same name as its entry point and SOPHIE's extra
     tools = {t.name: t for t in p.tools}
     assert "Next:" in tools["option_data_status"].invoke({})
+    refused = tools["option_study"].invoke({"action": "create", "name": "s0", "hypothesis": "Puts sold monthly earn the premium.",
+                                            "base": {**OPT, "end": "2021-12-31"}, "kill": KILL, "holdout_start": "2021-10-01"})
+    assert refused.startswith("Error: write the idea first") and "sources are required" in refused
+    own = [{"kind": "own", "reason": "the plain monthly put is the bar every layer must beat"}]
     out = tools["option_study"].invoke({"action": "create", "name": "s1", "hypothesis": "Puts sold monthly earn the premium.",
-                                        "base": {**OPT, "end": "2021-12-31"}, "kill": KILL, "holdout_start": "2021-10-01"})
+                                        "base": {**OPT, "end": "2021-12-31"}, "kill": KILL, "holdout_start": "2021-10-01",
+                                        "idea": "The unconditional monthly put as the baseline.", "sources": own,
+                                        "family": "short_put", "line": "L1"})
     assert "Next: option_study(action='in_sample'" in out
     assert "| all |" not in out and "s1 [proposed]" in tools["option_study"].invoke({"action": "list"})
     assert "Error" in tools["option_study"].invoke({"action": "holdout", "name": "s1"})
+    child = tools["option_study"].invoke({"action": "create", "name": "s1b", "hypothesis": "A tighter exit keeps more of it.",
+                                          "base": {"params": {"exit_dte": 5}}, "kill": KILL, "holdout_start": "2021-10-01",
+                                          "idea": "One layer on s1: exit nearer expiry.", "sources": own, "parent": "s1",
+                                          "line": "L4"})
+    assert "Next: option_study" in child
+    rec = study.Study.load(study.root(settings), "s1b").data
+    assert rec["parent"] == "s1" and rec["base"]["params"]["exit_dte"] == 5 and rec["base"]["engine"] == OPT["engine"]
+    assert rec["sources"] == own and "Builds on study **s1**" in tools["option_study"].invoke({"action": "report", "name": "s1b"})
     wrong = tools["option_study"].invoke({"action": "create", "name": "s2", "hypothesis": "Reversal earns a spread in large caps.",
                                           "base": {**OPT, "engine": "qlib_ls", "end": "2021-12-31"}, "kill": KILL,
                                           "holdout_start": "2021-10-01"})
