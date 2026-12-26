@@ -3,7 +3,8 @@
 Selection (`select`, rule `WATCH_RULE`, version `WATCH_RULE_VERSION`): from the evaluated runs of the program's
 selection studies,
   1. one gate short: at most one frozen gate fails, and it is a benchmark gate (`BENCHMARK_GATES`), never a
-     robustness gate (trades, tail, stressed fills, regimes, stress periods, latest era, DSR);
+     robustness gate (trades, tail, stressed fills, regimes, stress periods, latest era, DSR); every gate was run
+     (a gate "not run", e.g. a missing stressed-fill twin, keeps a run out until its twin is run);
   2. every layer on the run survived its own study (`layer_ok`, the caller's map from layer name to the study's
      verdict: wing, RSI-slope skip with an s17 skill claim, ...); a run with a rejected layer is out;
   3. one run per design (the same option, delta, tenor and layers on another window is a duplicate; the longest
@@ -24,9 +25,9 @@ import json
 import math
 from pathlib import Path
 
-WATCH_RULE_VERSION = "2026-12-26"
+WATCH_RULE_VERSION = "2026-12-26b"
 BENCHMARK_GATES = ("beats_put_stress", "beats_spy_sortino", "beats_put_sortino", "spy_plus_beats_spy")
-WATCH_RULE = ("one frozen gate short at most, and only a benchmark gate; every layer survived its own study; one run "
+WATCH_RULE = ("one frozen gate short at most, and only a benchmark gate, every gate run; every layer survived its own study; one run "
               "per design and per cell x layer kind, at most 2 per filter; top 5 by Sortino; plus call-side diversifiers with an s17 skill "
               "claim (as book members) and the books")
 STRUCTURAL = ("wing",)      # layers that shape the position, not when it is sold: not counted by max_per_layer
@@ -44,7 +45,12 @@ def select(rows: list[dict], layer_ok: dict, max_n: int = 5, diversifiers: list[
     out, why = [], {}
     by_design: dict = {}
     for r in rows:
-        fails = [g for g, v in (r.get("gates") or {}).items() if v is False]
+        gates = r.get("gates") or {}
+        fails = [g for g, v in gates.items() if v is False]
+        not_run = [g for g, v in gates.items() if v is None]
+        if not_run:  # a gate not run is not a pass: run its twin first
+            why[r["name"]] = f"out: gate not run ({', '.join(not_run)})"
+            continue
         if len(fails) > 1:
             why[r["name"]] = f"out: fails {len(fails)} gates"
             continue

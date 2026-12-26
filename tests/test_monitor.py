@@ -14,10 +14,12 @@ def test_select_applies_the_written_rule():
         _row("c", {"beats_put_stress": False, "beats_spy_sortino": False}, 1.5, "C", "c3"),  # two gates
         _row("d", {"beats_spy_sortino": False}, 1.0, "D", "c4", ["sizing"]),               # rejected layer
         _row("e", {}, 0.9, "E", "c5"),
+        _row("f", {"beats_put_stress": False, "stressed_fills_positive": None}, 1.45, "F", "c6"),  # twin not run
     ]
     w = select(rows, {"rsi": True, "sizing": False}, diversifiers=[{"name": "call", "run_id": "x", "skill_claim": True}])
     assert [r["name"] for r in w["strategies"]] == ["a", "e"]
     assert w["why"]["a_short"].startswith("out: duplicate") and "robustness" in w["why"]["b"]
+    assert "not run" in w["why"]["f"]
     assert "2 gates" in w["why"]["c"] and "layer" in w["why"]["d"]
     assert [r["name"] for r in w["diversifiers"]] == ["call"]
     many = [_row(f"r{i}", {}, 2 - i / 10, f"D{i}", f"c{i}", ["rsi"]) for i in range(4)]

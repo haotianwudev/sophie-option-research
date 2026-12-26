@@ -2,6 +2,13 @@
 
 Newest first. Each entry: what changed, how it was verified, what is next.
 
+## 2026-12-26 — 0.17.2: a gate "not run" keeps a run off the watch list
+
+- `monitor.select`: a run with any gate "not run" (e.g. a missing stressed-fill twin) is out until its twin is run;
+  before, "not run" counted as no failure (found by an external review: 4 of 5 watch-list runs had the stressed gate
+  not run). Rule version 2026-12-26b. The project ran the missing twins: all passed, the list is unchanged.
+- 72 tests pass.
+
 ## 2026-12-26 — 0.17.1: watch-list rule caps one filter at 2 entries; books track members outside the list
 
 - `monitor.select(max_per_layer=2)`: at most 2 watch-list entries share a filter (structural layers such as the wing
