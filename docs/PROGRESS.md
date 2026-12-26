@@ -2,6 +2,21 @@
 
 Newest first. Each entry: what changed, how it was verified, what is next.
 
+## 2026-12-26 — 0.6.0: the program's evaluation and gates (`evaluate.py`, tool `option_evaluate`; plan release 6)
+
+- **Common denominator:** each leg's stress loss at entry, Black-Scholes at the entry IV under S&P -20% / vol +25 points
+  (and S&P +10% for calls), a spread's capped by its width; the book's peak = the largest sum over legs open on one day
+  (from `marks.parquet`). Return on stress = average annual P&L / peak stress loss; the indices' = annual return / 0.20.
+- **Measures:** annual and total return, Sortino, CVaR 5% (daily), max drawdown, median campaign, worst loss per credit,
+  P(loss > 2x / 5x / 10x credit), Leland (1999) alpha vs SPY, deflated Sharpe at the project's trial count, calendar
+  years vs cboe_put and SPY, VIX-quintile and era regime tables (daily returns by the day's label, campaigns by entry),
+  drawdown and recovery in Feb 2018, Feb-Jun 2020 and Jan-Oct 2022.
+- **Gates (`GATES`):** min 100 campaigns; Sortino and return on stress above cboe_put and SPY; tail no worse than the
+  family's naked baseline; positive with stressed fills; every regime with >= 30 campaigns Sortino >= 0 and annual
+  return >= -5%; stress-period drawdowns within 25% of capital; latest era Sortino > 0; DSR > 0.95.
+- **Verified:** 45 tests (2 new: stress scenarios for puts, spreads and calls; a put and a spread evaluated, the spread's
+  peak stress below the put's, the gate set).
+
 ## 2026-12-26 — 0.5.0: new spx_features columns (plan release 5)
 
 - **Data (`data.refresh`):** six Cboe indices (`VOL_INDICES`: VIX9D from 2011, VIX6M 2008, VVIX 2006, SKEW 1990, VIX1D

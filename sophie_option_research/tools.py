@@ -249,5 +249,25 @@ def make_tools(home, settings) -> list:
             return f"Error: {exc}"
         return f"Published {n} run(s) of {name} and its memo. Next: tell the user; the site reads option_research_run."
 
+    @tool
+    def option_evaluate(run_id: str, baseline_run: str = "", stressed_run: str = "") -> str:
+        """The research program's verdict on one options_roll run (options_roll/5 or later, with saved marks): return on
+        peak stress loss (S&P -20% / vol +25, and +10% for calls) against cboe_put and SPY, Sortino, CVaR, tail per credit,
+        Leland alpha, calendar years, VIX-quintile and era regimes, the stress periods, the deflated Sharpe at the open
+        project's trial count, and every gate. baseline_run: the family's naked baseline (tail gate); stressed_run: the
+        same spec with stressed fills. Run the main spec at fill_ratio 0.75 with fees and interest."""
+        from sophie_option_research.evaluate import evaluate, format_evaluation
+
+        n = 1
+        if project:
+            from sophie_code.quant.trials import TrialLedger
+
+            n = max(TrialLedger(home).count(project), 1)
+        try:
+            e = evaluate(home, run_id, n_trials=n, baseline_run=baseline_run or None, stressed_run=stressed_run or None)
+        except Exception as exc:  # noqa: BLE001 - shown to the model
+            return f"Error: {exc}"
+        return format_evaluation(e)
+
     return [option_data_status, option_data_refresh, option_metrics, option_sizing, option_walk_forward,
-            option_metalabel, option_study, option_publish]
+            option_metalabel, option_study, option_publish, option_evaluate]
