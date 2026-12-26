@@ -124,6 +124,8 @@ EXTRA = {"root", "entry_filter", "features", "interest_data"}
 INTEREST = ("tbill",)
 MARK_COLUMNS = ["campaign_id", "leg", "date", "expiration", "strike", "mark", "abs_delta", "iv", "spot", "contracts",
                 "quote", "wing_strike", "wing_mark"]
+CHAIN_COLUMNS = ["quote_date", "expiration", "strike", "option_type", "bid", "ask", "delta", "underlying_price", "root",
+                 "implied_volatility"]
 SIZE_ROUND = ("none", "contracts")
 OPTION_TYPES = {"put": "p", "call": "c"}
 MULTIPLIER = 100
@@ -798,8 +800,11 @@ class RollEngine(Engine):
         span = (cfg.entry_dte + cfg.dte_tolerance) * (cfg.max_rolls + 1) + 7
         load_end = (pd.Timestamp(spec.end) + pd.Timedelta(days=span)).strftime("%Y-%m-%d") if spec.end else None
         side = OPTION_TYPES[cfg.option_type]
-        chain = datasets.load(ds, start=spec.start, end=load_end, max_dte=cfg.entry_dte + cfg.dte_tolerance,
-                              option_types=(side,), home=self.home, roots=roots_of(p))
+        # only the columns the engine reads: the chain's volume, open interest, greeks and symbol strings would
+        # roughly double the frame (a process peaked at ~7 GB with them), and datasets keeps two frames cached
+        chain = datasets.load(ds, columns=CHAIN_COLUMNS, start=spec.start, end=load_end,
+                              max_dte=cfg.entry_dte + cfg.dte_tolerance, option_types=(side,), home=self.home,
+                              roots=roots_of(p))
         warns = dropped_warnings(chain.attrs.get("dropped_days", {}), spec.start, spec.end)
         warns += freshness_warnings(ds, chain, spec.end)
         if chain.empty:

@@ -2,6 +2,12 @@
 
 Newest first. Each entry: what changed, how it was verified, what is next.
 
+## 2026-12-26 — memory: options_roll loads only the chain columns it uses
+
+`roll.py` reads ten chain columns (`CHAIN_COLUMNS`) instead of the whole parquet, so a grid batch peaks at 4-5.6 GB
+instead of ~7 GB (the overnight rerun was killed once for low memory). Results unchanged: a forced rerun of
+`short_put d20 7dte` gave identical metrics; 58 tests pass. No version bump (engine output identical).
+
 ## 2026-12-26 — 0.9.0: process corrections after the first nine studies (options_roll/8)
 
 A review of the first program found five problems that change or weaken its verdicts; each is fixed in code, and every
