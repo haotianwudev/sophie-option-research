@@ -11,6 +11,10 @@ SPX option strategies are researched as **studies**, in a fixed order, so no res
 2. `option_study(action="create")`: the hypothesis and kill criteria come FIRST, with variants and a holdout start.
 3. `option_study(action="in_sample")`, then `walk_forward` if there is a grid, then ONE `holdout` (it runs once).
 4. Explain with `option_metrics` (premium capture, return on margin, vs PUT, by regime) and `option_sizing`.
+The SPX research program (project spx-option-research-program) runs each study's registered grid with `option_grid`
+(resumable batches; twins for the tail and stressed-fill gates), judges runs with `option_evaluate` (gates; a gate
+"not run" is not a pass; `parent_run` for a layer's increment), keeps several strategies with `option_library` and
+combines them with `option_book`. Size campaigns with `stress_budget`.
 Engines: `options` (optopsy, closed-trade equity) and `options_roll` (short-put rolls, marked daily); read
 `backtest_guide` first. Name a `root` ("SPXW", or ["SPXW", "SPX_UNSPLIT"] to keep 2010-2023). Report every red flag
 and caveat with the numbers; never compute results yourself or present an in-sample number as tested."""

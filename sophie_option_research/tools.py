@@ -1,7 +1,10 @@
 """The plugin's tools (* asks first): option_data_status, option_data_refresh*, option_metrics, option_sizing,
-option_walk_forward, option_metalabel, option_study, option_publish*. Every reply ends with the next step."""
+option_walk_forward, option_metalabel, option_study, option_publish*, option_evaluate, option_register,
+option_grid, option_book, option_library. Every reply ends with the next step."""
 
 from __future__ import annotations
+
+import json
 
 
 ASK_BEFORE = ["option_data_refresh", "option_publish"]
@@ -269,24 +272,131 @@ def make_tools(home, settings) -> list:
         return f"Published {n} run(s) of {name} and its memo. Next: tell the user; the site reads option_research_run."
 
     @tool
-    def option_evaluate(run_id: str, baseline_run: str = "", stressed_run: str = "") -> str:
+    def option_evaluate(run_id: str, baseline_run: str = "", stressed_run: str = "", parent_run: str = "") -> str:
         """The research program's verdict on one options_roll run (options_roll/5 or later, with saved marks): return on
         peak stress loss (S&P -20% / vol +25, and +10% for calls) against cboe_put and SPY, Sortino, CVaR, tail per credit,
         Leland alpha, calendar years, VIX-quintile and era regimes, the stress periods, the deflated Sharpe at the open
         project's trial count, and every gate. baseline_run: the family's naked baseline (tail gate); stressed_run: the
-        same spec with stressed fills. Run the main spec at fill_ratio 0.75 with fees and interest."""
-        from sophie_option_research.evaluate import evaluate, format_evaluation
+        same spec with stressed fills (option_grid with twins runs both); a gate without its run shows "not run" and the
+        run does not pass. parent_run: the run this one adds a layer to; adds the increment test (difference of daily
+        returns: bootstrap p, time blocks won). Run the main spec at fill_ratio 0.75 with fees, without `interest`
+        (added here), sized with `stress_budget`. The deflated Sharpe uses the project's effective trial count."""
+        from sophie_option_research.evaluate import evaluate, format_evaluation, format_increment, increment
 
-        n = 1
+        trials = None
         if project:
             from sophie_code.quant.trials import TrialLedger
 
-            n = max(TrialLedger(home).count(project), 1)
+            trials = TrialLedger(home).stats(project)
         try:
-            e = evaluate(home, run_id, n_trials=n, baseline_run=baseline_run or None, stressed_run=stressed_run or None)
+            e = evaluate(home, run_id, trials=trials, baseline_run=baseline_run or None, stressed_run=stressed_run or None)
+            text = format_evaluation(e)
+            if parent_run:
+                text += "\n\n" + format_increment(increment(home, run_id, parent_run))
         except Exception as exc:  # noqa: BLE001 - shown to the model
             return f"Error: {exc}"
-        return format_evaluation(e)
+        return text
+
+    def project_dir():
+        from sophie_code.projects.store import ProjectStore
+
+        return ProjectStore(settings.home).dir(project)
+
+    @tool
+    def option_grid(study_name: str, job: dict | None = None, max_runs: int = 6, reevaluate: bool = False) -> str:
+        """Run a study's pre-registered grid in a resumable batch (a fresh process each call, so memory is freed; ~3 GB
+        per run). First call: pass `job` = {"base": spec (engine options_roll, data, dates, shared params incl.
+        stress_budget), "cells": [{"label", "family", "params"}], "variants": {name: params, optional "_only":
+        [families]}, "twins": true}; it is saved as studies/jobs/<study_name>.json and must not change afterwards (the
+        grid is registered). Later calls: just study_name; each runs up to max_runs runs (twins count) and reports
+        what is left: call again until 0 left. Every run is a trial in the ledger (twins as diagnostic).
+        reevaluate: recompute the stored results with the current evaluation, no engine runs."""
+        from sophie_option_research import grid
+
+        if not project:
+            return "Open the research project first: grid results and the trial ledger belong to a project."
+        path = project_dir() / "studies" / "jobs" / f"{study_name}.json"
+        if job:
+            if path.is_file():
+                old = json.loads(path.read_text(encoding="utf-8"))
+                if {k: v for k, v in old.items() if k != "study"} != {k: v for k, v in job.items() if k != "study"}:
+                    return (f"Error: {study_name}'s grid is already registered with other cells or variants; a changed "
+                            "grid is a new study (new name), so its trials are counted.")
+            path.parent.mkdir(parents=True, exist_ok=True)
+            atomic_write(path, json.dumps({**job, "study": study_name}, indent=1))
+        if not path.is_file():
+            return f"No registered grid for {study_name}: pass job the first time."
+        try:
+            grid.load_job(path)
+            if reevaluate:
+                import subprocess
+                import sys
+
+                p = subprocess.run([sys.executable, "-X", "utf8", "-m", "sophie_option_research.grid", str(path),
+                                    "--project", project, "--reevaluate"], capture_output=True, text=True,
+                                   encoding="utf-8", errors="replace")
+                return (p.stdout or p.stderr)[-1500:]
+            st = grid.run_subprocess(path, project, max_runs=max(1, int(max_runs)))
+        except Exception as exc:  # noqa: BLE001 - shown to the model
+            return f"Error: {exc}"
+        tail = f"\nThe batch failed:\n{st['stderr']}" if st.get("stderr") else ""
+        return (f"{study_name}: {st['done']} of {st['cells']} cells done, {st['left']} left"
+                f"{'; failed twice: ' + ', '.join(st['errors']) if st['errors'] else ''}. Results: {st['results']}.{tail}"
+                + ("" if st["left"] else "\nDone: summarise the results file in the study record and option_register."))
+
+    @tool
+    def option_book(members: dict, weights: dict | None = None) -> str:
+        """Combine strategies into a book: members {label: run_id or library entry name}; weights {label: share of the
+        crash-risk budget} (equal by default). Reports each member's stats and what it adds (book with vs without it),
+        correlations (all days and Feb-Jun 2020), and the book on its own stress capital: crash loss measured per
+        scenario across members (a crash hurts puts, helps calls), DSR at the effective trial count, bootstrap p."""
+        from sophie_option_research import book
+
+        lib = {e["name"]: e["run_id"] for e in book.entries(project_dir())} if project else {}
+        m = {k: lib.get(v, v) for k, v in members.items()}
+        trials = None
+        if project:
+            from sophie_code.quant.trials import TrialLedger
+
+            trials = TrialLedger(home).stats(project)
+        try:
+            return book.format_book(book.book(home, m, weights, trials=trials))
+        except Exception as exc:  # noqa: BLE001 - shown to the model
+            return f"Error: {exc}"
+
+    @tool
+    def option_library(action: str = "list", name: str = "", run_id: str = "", study_name: str = "", note: str = "",
+                       status: str = "candidate") -> str:
+        """The project's strategy library: several strategies kept side by side, not one winner. action "list";
+        "add" (name, run_id, study_name, note, status candidate / accepted: saves its evaluation, gates, regimes that
+        fail); "retire" (name, note = the reason: it failed a gate on new data, or another entry dominates it; the
+        record stays)."""
+        from sophie_option_research import book
+        from sophie_option_research.evaluate import evaluate
+
+        if not project:
+            return "Open the research project first: the library belongs to a project."
+        d = project_dir()
+        try:
+            if action == "list":
+                return book.render_library(book.entries(d))
+            if action == "add":
+                from sophie_code.quant.trials import TrialLedger
+
+                e = evaluate(home, run_id, trials=TrialLedger(home).stats(project))
+                r = book.save_entry(d, name, e["run_id"], study_name, note, status, evaluation=e)
+                return f"Library entry {r['name']} saved ({r['status']}).\n\n" + book.render_library(book.entries(d))
+            if action == "retire":
+                old = {e["name"]: e for e in book.entries(d)}.get(name)
+                if not old:
+                    return f"No library entry {name}."
+                if not note:
+                    return "Give the reason in note (which gate failed on new data, or which entry dominates it)."
+                book.save_entry(d, name, old["run_id"], old.get("study", ""), note, "retired")
+                return f"{name} retired: {note}"
+        except Exception as exc:  # noqa: BLE001 - shown to the model
+            return f"Error: {exc}"
+        return "action is list, add or retire"
 
     @tool
     def option_register() -> str:
@@ -308,4 +418,5 @@ def make_tools(home, settings) -> list:
         return f"Idea register on {register.HUB} rewritten: {n} studies."
 
     return [option_data_status, option_data_refresh, option_metrics, option_sizing, option_walk_forward,
-            option_metalabel, option_study, option_publish, option_evaluate, option_register]
+            option_metalabel, option_study, option_publish, option_evaluate, option_register, option_grid, option_book,
+            option_library]

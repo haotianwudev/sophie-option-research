@@ -12,7 +12,17 @@ loss is the largest sum over legs open on one day. Return on stress = average an
 benchmarks' equivalent is their annual return / 0.20 (a fully collateralised position loses about 20% in the down
 scenario), so a strategy and `cboe_put` / SPY are compared per unit of crash loss, not per dollar of notional.
 
-Gates (fixed before any study: SOPHIE wiki how-to-develop/spx-option-writing-research-plan): see `GATES`.
+Gates (fixed before any study: SOPHIE wiki how-to-develop/spx-option-writing-research-plan): see `GATES`. A gate whose
+input was not given (the baseline or stressed-fill twin) is None, "not run", and a run passes only when every gate is
+True: an untested gate is not a pass (correction of 2026-12-26). `twins(spec)` gives the two twin specs.
+
+Corrections of 2026-12-26 (after the first nine studies; logged in the plan's "Results so far"):
+- runs sized by contract count put their peak crash loss on a calm, low-IV week, 1.5-2.6x their average; the
+  evaluation now also reports the average daily stress and `peak_to_mean`, and runs should size with the engine's
+  `stress_budget` so the peak is representative;
+- the deflated Sharpe takes `trials` (TrialLedger.stats): the effective number of independent trials and the
+  measured dispersion of their Sharpe ratios, not the raw design count with the null's standard error;
+- `increment(child, parent)` tests a layer on its difference from the parent's daily returns.
 """
 
 from __future__ import annotations
@@ -57,23 +67,35 @@ def bs_price(kind: str, s: float, k: float, t: float, vol: float) -> float:
     return s * _ncdf(d1) - k * _ncdf(d2)
 
 
-def leg_stress(kind: str, spot: float, strike: float, t_years: float, iv: float, mark: float,
-               wing_strike: float | None = None, wing_mark: float | None = None) -> float:
-    """Per-unit loss of a short leg (or a short vertical) under the program's scenarios, at least 0."""
-    scenarios = [DOWN] + ([UP] if kind == "call" else [])
-    worst = 0.0
-    for move, dvol in scenarios:
+SCENARIOS = {"down": DOWN, "up": UP}
+
+
+def scenario_losses(kind: str, spot: float, strike: float, t_years: float, iv: float, mark: float,
+                    wing_strike: float | None = None, wing_mark: float | None = None) -> dict:
+    """Per-unit loss (a gain is negative) of a short leg or short vertical in each scenario: {"down": .., "up": ..}.
+    A book adds these per scenario across its legs: a crash hurts its puts and helps its calls."""
+    out = {}
+    for name, (move, dvol) in SCENARIOS.items():
         s2, v2 = spot * (1 + move), max(iv + dvol, 0.05)
         loss = bs_price(kind, s2, strike, t_years, v2) - mark
         if wing_strike is not None:
             loss -= bs_price(kind, s2, wing_strike, t_years, v2) - (wing_mark or 0.0)
             loss = min(loss, abs(strike - wing_strike))
-        worst = max(worst, loss)
-    return worst
+        out[name] = loss
+    return out
 
 
-def stress_by_leg(marks, kind: str):
-    """{(campaign_id, leg): stress loss in $} from the run's marks frame (the entry row of each leg)."""
+def leg_stress(kind: str, spot: float, strike: float, t_years: float, iv: float, mark: float,
+               wing_strike: float | None = None, wing_mark: float | None = None) -> float:
+    """Per-unit loss of a short leg (or a short vertical) under the program's scenarios (down; up for calls too), at
+    least 0."""
+    s = scenario_losses(kind, spot, strike, t_years, iv, mark, wing_strike, wing_mark)
+    return max(0.0, s["down"], s["up"] if kind == "call" else 0.0)
+
+
+def stress_by_leg(marks, kind: str, by_scenario: bool = False):
+    """{(campaign_id, leg): stress loss in $} from the run's marks frame (the entry row of each leg); with
+    `by_scenario`, {(campaign_id, leg): {"down": $, "up": $}} with gains negative."""
     import pandas as pd
 
     e = marks[marks["quote"] == "entry"].copy()
@@ -85,10 +107,24 @@ def stress_by_leg(marks, kind: str):
         ws = None if ws is None or ws != ws else float(ws)
         wm = getattr(r, "wing_mark", None)
         short_mark = float(r.mark) + (float(wm) if ws is not None and wm == wm and wm is not None else 0.0)  # net + wing
-        loss = leg_stress(kind, float(r.spot), float(r.strike), t, float(iv), short_mark, ws,
-                          None if ws is None else float(wm or 0.0))
-        out[(r.campaign_id, r.leg)] = loss * float(r.contracts) * 100
+        args = (kind, float(r.spot), float(r.strike), t, float(iv), short_mark, ws, None if ws is None else float(wm or 0.0))
+        scale = float(r.contracts) * 100
+        if by_scenario:
+            out[(r.campaign_id, r.leg)] = {k: v * scale for k, v in scenario_losses(*args).items()}
+        else:
+            out[(r.campaign_id, r.leg)] = leg_stress(*args) * scale
     return out
+
+
+def daily_scenario_stress(marks, kind: str):
+    """DataFrame by date, columns down / up: the summed scenario loss of the legs open that day (gains net)."""
+    import pandas as pd
+
+    per = stress_by_leg(marks, kind, by_scenario=True)
+    m = marks[["campaign_id", "leg", "date"]].drop_duplicates()
+    rows = [per.get((c, lg), {"down": 0.0, "up": 0.0}) for c, lg in zip(m["campaign_id"], m["leg"])]
+    df = pd.DataFrame(rows, index=pd.to_datetime(m["date"].to_numpy()))
+    return df.groupby(level=0).sum().sort_index()
 
 
 def peak_stress(marks, kind: str) -> tuple[float, object]:
@@ -154,9 +190,11 @@ def _tbill_daily(home, index):
     return rate.shift(1).fillna(rate) / 100.0 * days / 360.0
 
 
-def evaluate(home, run_id: str, n_trials: int = 1, baseline_run: str | None = None, stressed_run: str | None = None) -> dict:
+def evaluate(home, run_id: str, n_trials: int = 1, baseline_run: str | None = None, stressed_run: str | None = None,
+             trials: dict | None = None) -> dict:
     """Everything the gates read, for one stored options_roll run. `baseline_run`: the family's naked-put baseline for
-    the tail gate; `stressed_run`: the same spec with stressed fills."""
+    the tail gate; `stressed_run`: the same spec with stressed fills (see `twins`). `trials`: TrialLedger.stats() of
+    the program; the deflated Sharpe then uses its effective count and Sharpe dispersion (else `n_trials`, raw)."""
     import pandas as pd
     from sophie_code.quant import datasets, metrics
     from sophie_code.quant.store import RunStore
@@ -187,6 +225,9 @@ def evaluate(home, run_id: str, n_trials: int = 1, baseline_run: str | None = No
     rf = _tbill_daily(home, eq.index)
     total = x + rf
     path = x.cumsum()
+    on = stress_daily[stress_daily > 0]
+    out.update(mean_stress_loss=float(on.mean()) if len(on) else None,
+               peak_to_mean=float(peak / on.mean()) if len(on) and on.mean() > 0 else None)
     out.update(capital_at_20pct_stress=cap, peak_stress_loss=peak, excess_ann_return=float(x.mean() * TRADING_DAYS),
                ann_return=float(total.mean() * TRADING_DAYS), tbill_ann=float(rf.mean() * TRADING_DAYS),
                sortino=sortino(x), cvar_5=cvar(x), max_drawdown=float((path - path.cummax()).min()),
@@ -200,8 +241,13 @@ def evaluate(home, run_id: str, n_trials: int = 1, baseline_run: str | None = No
         rel = pnl / credit.where(credit > 0)
         for k in (2, 5, 10):
             out[f"p_loss_over_{k}x_credit"] = float((rel < -k).mean())
-    out["dsr"] = metrics.dsr(x, n_trials=max(int(n_trials), 1))
-    out["n_trials"] = int(n_trials)
+    if trials:
+        n_eff = max(int(round(trials.get("n_eff") or trials.get("n") or 1)), 1)
+        out["dsr"] = metrics.dsr(x, n_trials=n_eff, sr_std=trials.get("sr_std"))
+        out.update(n_trials=int(trials.get("n") or n_eff), n_trials_effective=n_eff, trials_sr_std=trials.get("sr_std"))
+    else:
+        out["dsr"] = metrics.dsr(x, n_trials=max(int(n_trials), 1))
+        out["n_trials"] = int(n_trials)
     try:
         from sophie_code.quant.robust import bootstrap_pvalue
 
@@ -290,12 +336,22 @@ def evaluate(home, run_id: str, n_trials: int = 1, baseline_run: str | None = No
                                                    and out["sortino"] > bm["sortino"])
             gates[f"beats_{short}_stress"] = bool(out["return_on_stress"] is not None
                                                   and out["return_on_stress"] > bm["return_on_stress"])
+    gates["tail_vs_baseline"] = None  # not run until a baseline is given
     if baseline_run:
         base = evaluate(home, baseline_run) if baseline_run != run_id else out
         gates["tail_vs_baseline"] = bool(out.get("worst_loss_per_credit", -1e9) >= base.get("worst_loss_per_credit", -1e9))
+        out["baseline_worst_loss_per_credit"] = base.get("worst_loss_per_credit")
+    gates["stressed_fills_positive"] = None
     if stressed_run:
         sr = store.get(stressed_run)
-        gates["stressed_fills_positive"] = bool(sr and sr["metrics"].get("total_return", -1) > 0)
+        if sr:
+            seq = store.equity(sr["run_id"]).sort_index()
+            pnl_s = float(seq.iloc[-1] - float(sr["spec"].get("params", {}).get("capital", seq.iloc[0])))
+            yrs_s = max((pd.to_datetime(seq.index[-1]) - pd.to_datetime(seq.index[0])).days / 365.25, 1e-9)
+            # option P&L plus T-bill interest on the same stress-normalised capital: "total return still positive"
+            out["stressed_total_return"] = pnl_s / cap + float(rf.sum())
+            out["stressed_excess_ann_return"] = pnl_s / cap / yrs_s
+            gates["stressed_fills_positive"] = bool(out["stressed_total_return"] > 0)
     bad = [f"{col}={v}" for col, rows in reg.items() for v, x in rows.items()
            if x["campaigns"] >= 30 and ((x["sortino"] is not None and x["sortino"] < 0)
                                          or (x["ann_return"] is not None and x["ann_return"] < -0.05))]
@@ -306,8 +362,111 @@ def evaluate(home, run_id: str, n_trials: int = 1, baseline_run: str | None = No
     gates["latest_era_ok"] = bool(latest and latest["sortino"] is not None and latest["sortino"] > 0)
     gates["dsr_ok"] = bool(out["dsr"] is not None and out["dsr"] > 0.95)
     out["gates"] = gates
-    out["passed"] = all(gates.values())
+    out["not_run"] = [k for k, v in gates.items() if v is None]
+    out["passed"] = all(v is True for v in gates.values())
     return out
+
+
+# ---- twins: the runs the tail and stressed-fill gates compare against -------------------------------------------
+
+LAYER_PARAMS = ("wing_delta", "wing_width", "entry_filter", "kill_if", "kill_close", "take_profit", "stop_multiple",
+                "buyback_price", "buyback_price_per_day", "buyback_cap", "close_below_delta", "close_above_delta",
+                "defensive_delta", "offensive_delta", "time_roll_dte", "roll_if", "roll_delta", "roll_dte",
+                "pause_after_month_loss", "max_open", "stress_if")
+STRESS_IF = "vix > 30"
+
+
+def twins(spec: dict) -> dict:
+    """The two specs a candidate's gates compare against: "stressed" = the same spec paying `stress_fill_ratio` 1.0 of
+    the half-spread when VIX > 30 (the plan's stressed fills); "baseline" = the family's naked baseline, the same
+    option, delta, tenor, schedule and sizing with every layer (wing, gate, exit, roll, kill, pause) removed. The
+    baseline is None when the spec has no layer (it is its own baseline)."""
+    import copy
+
+    p = spec.get("params", {})
+    st = copy.deepcopy(spec)
+    st["name"] = f"{spec.get('name', 'run')} [stressed fills]"
+    st["params"].update(stress_if=STRESS_IF, stress_fill_ratio=1.0)
+    if not st["params"].get("features"):
+        st["params"]["features"] = "spx_features"
+    base = None
+    if any(p.get(k) not in (None, False) for k in LAYER_PARAMS):
+        base = copy.deepcopy(spec)
+        base["name"] = f"{spec.get('name', 'run')} [naked baseline]"
+        for k in LAYER_PARAMS:
+            base["params"].pop(k, None)
+    return {"stressed": st, "baseline": base}
+
+
+# ---- increment: a layer judged on its difference from its parent -------------------------------------------------
+
+def excess_returns(home, run_id: str):
+    """A run's daily excess return over T-bills on its stress-normalised capital (peak stress / 0.20)."""
+    import pandas as pd
+    from sophie_code.quant.store import RunStore
+
+    store = RunStore(home)
+    run = store.get(run_id)
+    if not run:
+        raise ValueError(f"no single run matches {run_id!r}")
+    eq = store.equity(run["run_id"]).sort_index()
+    eq.index = pd.to_datetime(eq.index)
+    marks = store.frame(run["run_id"], "marks")
+    if marks is None:
+        raise ValueError(f"run {run_id} has no saved marks")
+    peak, _ = peak_stress(marks, run["spec"].get("params", {}).get("option_type", "put"))
+    return eq.diff().dropna() / (peak / BENCH_STRESS)
+
+
+def increment(home, child_run: str, parent_run: str, n_blocks: int = 10) -> dict:
+    """Does the child (parent + one layer) beat its parent? Both on their own stress-normalised capital, on the same
+    days: the difference's annual mean, a stationary-bootstrap p-value that it is not positive, the Sortino and
+    return on stress of each, and time-block consistency (the days cut into `n_blocks` consecutive blocks: the share
+    where the child's Sortino beats the parent's). Accept a layer only when p < 0.05 or, for a risk layer, when its
+    worst stress-period drawdown improves with no significant loss of return."""
+    import numpy as np
+    import pandas as pd
+    from sophie_code.quant.robust import bootstrap_pvalue
+
+    c, p = excess_returns(home, child_run), excess_returns(home, parent_run)
+    j = pd.concat([c.rename("c"), p.rename("p")], axis=1).fillna(0.0)
+    d = j["c"] - j["p"]
+    boot = bootstrap_pvalue(j["c"], benchmark=j["p"], n_boot=1000)
+    blocks = np.array_split(np.arange(len(j)), n_blocks)
+    wins = []
+    for b in blocks:
+        g = j.iloc[b]
+        sc, sp = sortino(g["c"]), sortino(g["p"])
+        if sc is not None and sp is not None:
+            wins.append(sc > sp)
+
+    def worst_period(x):
+        path = x.cumsum()
+        dds = [float((g - g.cummax()).min()) for a, b in STRESS_PERIODS.values()
+               if len(g := path[(path.index >= a) & (path.index <= b)]) >= 5]
+        return min(dds) if dds else None
+
+    return {"child": child_run, "parent": parent_run, "days": len(j),
+            "diff_ann": float(d.mean() * TRADING_DAYS), "p_value": boot["p_value"],
+            "child_sortino": sortino(j["c"]), "parent_sortino": sortino(j["p"]),
+            "child_return_on_stress": float(j["c"].mean() * TRADING_DAYS / BENCH_STRESS),
+            "parent_return_on_stress": float(j["p"].mean() * TRADING_DAYS / BENCH_STRESS),
+            "child_worst_stress_dd": worst_period(j["c"]), "parent_worst_stress_dd": worst_period(j["p"]),
+            "blocks_won": float(np.mean(wins)) if wins else None, "blocks": len(wins)}
+
+
+def format_increment(r: dict) -> str:
+    def f(v, pct=False):
+        return "-" if v is None else (f"{v:.1%}" if pct else f"{v:.3f}")
+
+    return "\n".join([
+        f"**Increment of `{r['child']}` over parent `{r['parent']}`** ({r['days']} days)", "",
+        "| | child | parent |", "|---|---|---|",
+        f"| Sortino | {f(r['child_sortino'])} | {f(r['parent_sortino'])} |",
+        f"| return on stress | {f(r['child_return_on_stress'])} | {f(r['parent_return_on_stress'])} |",
+        f"| worst stress-period drawdown | {f(r['child_worst_stress_dd'], True)} | {f(r['parent_worst_stress_dd'], True)} |",
+        "", f"Difference {f(r['diff_ann'], True)} a year, bootstrap p = {f(r['p_value'])}; the child wins "
+        f"{f(r['blocks_won'], True)} of {r['blocks']} time blocks on Sortino."])
 
 
 def format_evaluation(e: dict) -> str:
@@ -323,11 +482,14 @@ def format_evaluation(e: dict) -> str:
     for k, pct in (("ann_return", True), ("excess_ann_return", True), ("sortino", False), ("return_on_stress", False),
                    ("max_drawdown", True)):
         lines.append(f"| {k} | {f(e.get(k), pct)} | {f(bp.get(k), pct)} | {f(bs.get(k), pct)} |")
-    lines += ["", f"Peak stress loss {e['peak_stress_loss']:,.0f}; bootstrap p {f(e.get('bootstrap_p'))}; CVaR 5% "
+    lines += ["", f"Peak stress loss {e['peak_stress_loss']:,.0f} ({f(e.get('peak_to_mean'))}x the average day's"
+              f"{'; size with stress_budget' if (e.get('peak_to_mean') or 0) > 1.3 else ''}); bootstrap p {f(e.get('bootstrap_p'))}; CVaR 5% "
               f"daily {f(e['cvar_5'], True)}; median campaign {f(e['median_trade'])}; worst loss per credit "
               f"{f(e.get('worst_loss_per_credit'))}; P(loss > 5x credit) {f(e.get('p_loss_over_5x_credit'), True)}; "
-              f"Leland alpha vs SPY {f(e['leland_alpha_vs_spy'], True)}; DSR {f(e['dsr'])} at {e['n_trials']} trials."]
-    lines += ["", "Gates: " + ", ".join(f"{k} {'✓' if v else '✗'}" for k, v in e["gates"].items())
+              f"Leland alpha vs SPY {f(e['leland_alpha_vs_spy'], True)}; DSR {f(e['dsr'])} at {e['n_trials']} trials"
+              + (f" ({e['n_trials_effective']} effective)." if e.get("n_trials_effective") else ".")]
+    mark = {True: "✓", False: "✗", None: "not run"}
+    lines += ["", "Gates: " + ", ".join(f"{k} {mark[v]}" for k, v in e["gates"].items())
               + f" → **{'passed' if e['passed'] else 'not passed'}**"]
     if e["regime_failures"]:
         lines.append("Regimes that fail: " + ", ".join(e["regime_failures"]))

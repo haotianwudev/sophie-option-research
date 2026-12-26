@@ -219,7 +219,7 @@ def test_plugin_loads_with_its_tools_and_replies_with_next_steps(home, settings)
     names = {t.name for t in p.tools}
     assert names == {"option_data_status", "option_data_refresh", "option_metrics", "option_sizing",
                      "option_walk_forward", "option_metalabel", "option_study", "option_publish", "option_evaluate",
-                     "option_register"}
+                     "option_register", "option_grid", "option_book", "option_library"}
     assert set(p.ask_before) == {"option_data_refresh", "option_publish"} and p.commands[0].name == "/options"
     assert p.name == "options"  # the same name as its entry point and SOPHIE's extra
     tools = {t.name: t for t in p.tools}

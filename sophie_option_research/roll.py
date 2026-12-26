@@ -40,6 +40,11 @@ e.g. "SPXW"). A campaign starts on each entry date (first trading day of each mo
   `"1 - vix_rank"` (Wysocki's continuous VIX sizing), `"0.5 + 0.5 * (vix >= 15)"` (half size when calm). A size of
   0 or less skips the entry. Fractions are a notional share of a contract; `size_round` "contracts" rounds each
   campaign to whole contracts instead (then a size under 0.5 skips). Every leg, fill and fee of a campaign scales.
+- **stress_budget**: size each campaign so its loss under the program's crash scenario (S&P -20% with implied vol +25
+  points, plus +10% for calls; Black-Scholes at the entry IV, a spread capped by its width: the same repricing as
+  the evaluation) is this many dollars at entry. Contracts = budget / that loss per contract, times `size` when both
+  are set. Without it, a fixed contract count carries several times more crash risk in calm, low-IV weeks than in
+  volatile ones, and a run's peak crash loss falls on a calm week.
 
 params (defaults): `target_delta` 0.30, `entry_dte` 45, `dte_tolerance` 12, `exit_dte` 21, `defensive_delta`,
 `offensive_delta`, `time_roll_dte`, `close_below_delta`, `close_above_delta`, `max_open`, `size` (all off), `close_min_dte` 7,
@@ -113,7 +118,8 @@ DEFAULTS = {"target_delta": 0.30, "entry_dte": 45, "dte_tolerance": 12, "exit_dt
             "roll_cooldown_days": None, "max_margin": None, "fees": 0.0, "interest": None, "stress_if": None,
             "stress_fill_ratio": 1.0, "wing_delta": None, "wing_width": None, "take_profit": None, "stop_multiple": None,
             "buyback_price": None, "buyback_price_per_day": None, "buyback_cap": None, "roll_delta": None,
-            "roll_dte": None, "kill_if": None, "kill_close": False, "pause_after_month_loss": None}
+            "roll_dte": None, "kill_if": None, "kill_close": False, "pause_after_month_loss": None,
+            "stress_budget": None}
 EXTRA = {"root", "entry_filter", "features", "interest_data"}
 INTEREST = ("tbill",)
 MARK_COLUMNS = ["campaign_id", "leg", "date", "expiration", "strike", "mark", "abs_delta", "iv", "spot", "contracts",
@@ -161,6 +167,7 @@ class RollConfig:
     roll_dte: int | None = None
     kill_close: bool = False
     pause_after_month_loss: float | None = None
+    stress_budget: float | None = None
 
     @classmethod
     def from_params(cls, params: dict) -> "RollConfig":
@@ -385,12 +392,6 @@ def simulate(puts, cfg: RollConfig, entry_dates, trading_dates, spot_by_date, si
         if cfg.roll_cooldown_days and any(0 <= (entry - r).days < cfg.roll_cooldown_days for r in roll_dates):
             skip("roll_cooldown")
             continue
-        n = contracts(cfg, sizes.get(entry) if sizes is not None else None)
-        if not n > 0:
-            skip("size")
-            continue
-        q = n * MULTIPLIER
-        fee = (cfg.commission + cfg.fees) * n * (2 if wing_on else 1)
         try:
             day = puts.loc[entry]
         except KeyError:
@@ -410,6 +411,25 @@ def simulate(puts, cfg: RollConfig, entry_dates, trading_dates, spot_by_date, si
                 skip("no_credit")
                 continue
         wk = float(wrow.name) if wrow is not None else None
+        mult = sizes.get(entry) if sizes is not None else None
+        if cfg.stress_budget:
+            from sophie_option_research.evaluate import leg_stress
+
+            sp = float(spot_by_date.get(entry, pick.get("underlying_price", pick.name[1])))
+            iv = _iv(pick)
+            iv = float(iv) if iv is not None and iv == iv and iv > 0 else 0.2
+            per = leg_stress(side, sp, float(pick.name[1]), max((pick.name[0] - entry).days, 1) / 365.0, iv,
+                             float(pick["mid"]), wk, float(wrow["mid"]) if wrow is not None else None) * MULTIPLIER
+            if not per > 0:
+                skip("no_stress")
+                continue
+            mult = cfg.stress_budget / per * (1.0 if mult is None else float(mult))
+        n = contracts(cfg, mult)
+        if not n > 0:
+            skip("size")
+            continue
+        q = n * MULTIPLIER
+        fee = (cfg.commission + cfg.fees) * n * (2 if wing_on else 1)
         margin = None
         if cfg.max_margin:
             spot = float(spot_by_date.get(entry, pick.get("underlying_price", pick.name[1])))
@@ -655,7 +675,7 @@ class RollEngine(Engine):
     summary = "short-put or short-call campaigns with defensive / offensive / time rolls, marked to market daily (option research plugin)"
 
     def version(self) -> str:
-        return "options_roll/7"  # 7: price exits, roll targets, kill_if, month-loss pause (all off by default); 6: credit spreads (wing_delta / wing_width); single-leg results unchanged; 5: saved daily marks (marks.parquet), fees, interest on the account, stressed fills (all off by default); 2: size and expression max_open; 3: calls, roll_if, roll_cooldown_days, max_margin (put results unchanged); 4: no-bid legs marked at the ask, crossed quotes carry the last mark
+        return "options_roll/8"  # 8: stress_budget sizing (off by default); 7: price exits, roll targets, kill_if, month-loss pause (all off by default); 6: credit spreads (wing_delta / wing_width); single-leg results unchanged; 5: saved daily marks (marks.parquet), fees, interest on the account, stressed fills (all off by default); 2: size and expression max_open; 3: calls, roll_if, roll_cooldown_days, max_margin (put results unchanged); 4: no-bid legs marked at the ask, crossed quotes carry the last mark
 
     def guide(self) -> str:
         return GUIDE
@@ -734,6 +754,9 @@ class RollEngine(Engine):
             v = p.get(k)
             if v is not None and not (isinstance(v, (int, float)) and v > 0):
                 errors.append(f"{k} is a positive price per unit (index points)")
+        sb = p.get("stress_budget")
+        if sb is not None and not (isinstance(sb, (int, float)) and sb > 0):
+            errors.append("stress_budget is the dollar crash-scenario loss each campaign is sized to, e.g. 4000")
         pm = p.get("pause_after_month_loss")
         if pm is not None and not (isinstance(pm, (int, float)) and 0 < pm < 1):
             errors.append("pause_after_month_loss is a share of capital, e.g. 0.06")

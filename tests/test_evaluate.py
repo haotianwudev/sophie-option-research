@@ -38,3 +38,86 @@ def test_evaluate_a_put_and_a_spread(home):
     assert en["n_trials"] == 3 and en["worst_loss_per_credit"] < 0
     text = format_evaluation(es)
     assert "return_on_stress" in text and "Gates:" in text
+
+
+def test_stress_budget_sizes_every_campaign_to_the_same_crash_loss(home):
+    from sophie_option_research.evaluate import evaluate, peak_stress, stress_by_leg
+    from sophie_code.quant.store import RunStore
+
+    r = run(home, target_delta=0.3, entry_frequency="MS", stress_budget=5000)
+    marks = RunStore(home).frame(r["run_id"], "marks")
+    per = [v for (c, leg), v in stress_by_leg(marks, "put").items() if leg == 0]
+    assert per and max(abs(v - 5000) for v in per) < 1.0          # every campaign's first leg: 5000 at entry
+    fixed = evaluate(home, run(home, target_delta=0.3, entry_frequency="MS")["run_id"])
+    sized = evaluate(home, r["run_id"])
+    assert sized["peak_to_mean"] <= fixed["peak_to_mean"] + 1e-9 and sized["peak_to_mean"] >= 1.0
+
+
+def test_untested_gates_do_not_pass_and_twins_supply_them(home):
+    from sophie_option_research.evaluate import evaluate, twins
+
+    spread = run(home, target_delta=0.3, wing_width=100, entry_frequency="W-MON")
+    e = evaluate(home, spread["run_id"])
+    assert e["gates"]["tail_vs_baseline"] is None and "stressed_fills_positive" in e["not_run"] and e["passed"] is False
+    spec = {"name": "x", "params": {"target_delta": 0.3, "wing_width": 100, "entry_filter": "vix < 30", "fill_ratio": 0.75}}
+    t = twins(spec)
+    assert t["stressed"]["params"]["stress_if"] == "vix > 30" and t["stressed"]["params"]["wing_width"] == 100
+    assert "wing_width" not in t["baseline"]["params"] and "entry_filter" not in t["baseline"]["params"]
+    assert twins({"params": {"target_delta": 0.2}})["baseline"] is None
+    naked = run(home, target_delta=0.3, entry_frequency="W-MON")
+    e2 = evaluate(home, spread["run_id"], baseline_run=naked["run_id"], stressed_run=spread["run_id"])
+    assert e2["gates"]["tail_vs_baseline"] is not None and e2["gates"]["stressed_fills_positive"] is not None
+
+
+def test_effective_trials_drive_the_dsr(home):
+    from sophie_option_research.evaluate import evaluate
+
+    r = run(home, target_delta=0.3, entry_frequency="W-MON")
+    e = evaluate(home, r["run_id"], trials={"n": 400, "n_eff": 12.4, "sr_std": 0.03})
+    assert e["n_trials"] == 400 and e["n_trials_effective"] == 12 and e["trials_sr_std"] == 0.03
+
+
+def test_increment_of_a_layer_over_its_parent(home):
+    from sophie_option_research.evaluate import format_increment, increment
+
+    parent = run(home, target_delta=0.3, entry_frequency="W-MON")
+    child = run(home, target_delta=0.3, wing_width=100, entry_frequency="W-MON")
+    inc = increment(home, child["run_id"], parent["run_id"], n_blocks=4)
+    assert inc["days"] > 100 and inc["p_value"] is not None and inc["blocks"] <= 4
+    same = increment(home, parent["run_id"], parent["run_id"], n_blocks=4)
+    assert abs(same["diff_ann"]) < 1e-12
+    assert "Increment of" in format_increment(inc)
+
+
+def test_book_nets_scenarios_across_puts_and_calls(home, tmp_path):
+    from sophie_option_research import book
+
+    put = run(home, target_delta=0.3, entry_frequency="W-MON")
+    call = run(home, target_delta=0.15, entry_frequency="W-MON", option_type="call")
+    b = book.book(home, {"put": put["run_id"], "call": call["run_id"]})
+    assert b["book"]["peak_share"] <= b["book"]["naive_peak_share"] + 1e-9   # netting never adds crash risk
+    assert set(b["marginal"]) == {"put", "call"} and "Book" in book.format_book(b)
+    rec = book.save_entry(tmp_path, "put-30d", put["run_id"], "s01", "test", evaluation={"sortino": 1.0, "gates": {"x": False}})
+    assert rec["status"] == "candidate" and book.entries(tmp_path)[0]["name"] == "put-30d"
+    book.save_entry(tmp_path, "put-30d", put["run_id"], note="dominated", status="retired")
+    e = book.entries(tmp_path)[0]
+    assert e["status"] == "retired" and len(e["history"]) == 2 and "put-30d" in book.render_library([e])
+
+
+def test_grid_plans_resumes_and_caps_retries(tmp_path, monkeypatch):
+    import json
+    from sophie_option_research import grid
+
+    job = {"study": "s99", "base": {"engine": "options_roll", "params": {"entry_dte": 30}},
+           "cells": [{"label": "p20", "family": "put", "params": {"target_delta": 0.2}},
+                     {"label": "c10", "family": "call", "params": {"target_delta": 0.1, "option_type": "call"}}],
+           "variants": {"base": {}, "wing": {"wing_delta": 0.03, "_only": ["put"]}, "late": {"exit_dte": 29}}}
+    jp = tmp_path / "studies" / "jobs" / "s99.json"
+    jp.parent.mkdir(parents=True)
+    jp.write_text(json.dumps(job))
+    names = [n for n, *_ in grid.plan(job)]
+    assert names == ["s99 p20 base", "s99 p20 wing", "s99 c10 base"]  # wing only for puts; exit_dte 29 >= 30 - 2 skipped
+    res = grid.results_path(jp, job)
+    res.write_text(json.dumps({"s99 p20 base": {"run_id": "a"}, "s99 p20 wing": {"error": "x", "attempts": 2}}))
+    st = grid.status(jp)
+    assert st["left"] == 1 and st["errors"] == ["s99 p20 wing"] and st["done"] == 2

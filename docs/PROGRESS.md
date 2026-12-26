@@ -2,6 +2,37 @@
 
 Newest first. Each entry: what changed, how it was verified, what is next.
 
+## 2026-12-26 — 0.9.0: process corrections after the first nine studies (options_roll/8)
+
+A review of the first program found five problems that change or weaken its verdicts; each is fixed in code, and every
+study is rerun (v2; v1 results kept in the project's `studies/results/v1/`).
+
+- **Crash-risk sizing (`stress_budget`, options_roll/8):** campaigns sized by contract count put a run's peak scenario loss
+  on a calm, low-IV week (1.5-2.6x its average day), while SPY is measured at a flat 20%, so return on stress was
+  understated against the benchmarks. `stress_budget` sizes each campaign so its loss under the program's scenarios is
+  that many dollars at entry (`size` then multiplies it). The evaluation reports `mean_stress_loss` and `peak_to_mean`.
+- **Untested gates do not pass:** `tail_vs_baseline` and `stressed_fills_positive` are None ("not run") without their
+  twin runs, and `passed` needs every gate True (before, a missing gate was left out, so it could not fail).
+  `evaluate.twins(spec)` builds the stressed-fill twin (VIX > 30 pays the whole half-spread) and the naked baseline (every
+  layer removed). The stressed gate now measures option P&L plus T-bills on the stress-normalised capital.
+- **Deflated Sharpe:** `evaluate(trials=TrialLedger.stats(...))` uses the effective number of independent trials
+  (Li-Ji, from the trials' correlation matrix) and the measured dispersion of their Sharpe ratios, instead of the raw
+  design count and the null standard error (measured on the 369 v1 runs: dispersion 2.2x the null's).
+- **Books per scenario (`book.py`, tool `option_book`):** a book's crash loss is summed per scenario across members (a
+  crash hurts puts and helps calls), not each leg's worst scenario added; the book is rescaled to a 20% worst day; each
+  member's marginal contribution (book with vs without it), correlations (all days, Feb-Jun 2020).
+- **Layers on their increment (`evaluate.increment`, `option_evaluate(parent_run=...)`):** a child is tested on its
+  daily difference from the parent (stationary-bootstrap p, time blocks won, worst stress-period drawdown of each).
+- **The program runs inside SOPHIE:** `grid.py` / tool `option_grid` runs a registered grid (job file
+  `studies/jobs/<study>.json`, refused if changed later) in resumable batches, each in a fresh process (one run holds
+  ~3 GB), with twins (`"twins": "when_others_pass"` runs the stressed twin only where every other gate passes: same
+  verdict, half the runs) and `trial_kind: "diagnostic"` grids; `--reevaluate` recomputes stored results. Tool
+  `option_library` keeps the strategy library (`library/<name>.json`: candidate / accepted / retired with a reason,
+  history kept).
+- **Verified:** 58 tests (6 new: stress-budget sizing, untested gates and twins, effective trials in the DSR, increment,
+  book netting and the library, grid plan / resume / retry cap). SOPHIE 0.28.40 adds `trial_kind` to `run_spec`,
+  `TrialLedger.stats` / `relabel` and `robust.effective_trials`.
+
 ## 2026-12-26 — 0.8.1: the regime gate groups campaigns by their entry day (as registered)
 
 - `evaluate.py` first tabulated regimes on daily returns labelled by that day's VIX quintile and era. That version fails
