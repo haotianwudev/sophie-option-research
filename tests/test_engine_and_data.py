@@ -46,7 +46,7 @@ def test_refresh_builds_features_benchmarks_and_coverage(home, monkeypatch):
     from sophie_code.quant import datasets
 
     closes = lambda n0: pd.DataFrame({"date": DAYS, "close": [n0 + i for i in range(len(DAYS))]})  # noqa: E731
-    monkeypatch.setitem(data.SOURCES, "yahoo", lambda t: closes({"^GSPC": 3700, "^VIX": 15, "^VIX3M": 17}[t]))
+    monkeypatch.setitem(data.SOURCES, "yahoo", lambda t: closes({"^GSPC": 3700, "^VIX": 15, "^VIX3M": 17, "^SP500TR": 7000}[t]))
     monkeypatch.setitem(data.SOURCES, "cboe", lambda sym: closes(1000))
     monkeypatch.setitem(data.SOURCES, "fred", lambda sid: pd.DataFrame({"date": DAYS, "rate": 0.05}))
     out = data.refresh(home)
@@ -54,7 +54,7 @@ def test_refresh_builds_features_benchmarks_and_coverage(home, monkeypatch):
     assert out["spx_features"]["end"] == "2021-12-31" and out["cboe_put"]["rows"] == len(DAYS)
     f = datasets.load(datasets.get(home, "spx_features"), home=home)
     assert f["atm_iv"].between(15, 27).all() and f["atm_iv"].notna().sum() > 200  # from the chain's iv column
-    assert {"vrp_z", "term_slope", "atm_iv_rank"} <= set(f.columns)
+    assert {"vrp_z", "term_slope", "atm_iv_rank", "spx_tr", "spx_above_ema20"} <= set(f.columns) and f["spx_tr"].notna().all()
     cov = json.loads(data.coverage_file(home).read_text())
     assert cov["years"]["2021"]["SPXW"] == len(DAYS) and cov["sources"][0]["source"] == "synthetic"
     rows = {r["dataset"]: r for r in data.status(home)}
