@@ -2,6 +2,14 @@
 
 Newest first. Each entry: what changed, how it was verified, what is next.
 
+## 2026-12-26 — 0.14.0: the regime study (`book.regime_book`)
+
+- `regime_book(home, members, rule, regime_col)`: walk-forward per-regime allocation over library members' stored daily
+  P&L, refitted each January on past data, rules `pick` / `weight` / `pick_add` (2x on `bottom_turn_5d` days when
+  training says so) / `ml` (multinomial logistic on the entry features), a shuffled-label control, against the static
+  equal-weight book. Study s14 on the library: all four rules rejected (static Sortino 1.07 vs 0.73-1.04).
+- Verified: 64 tests pass (new: regime_book walk-forward).
+
 ## 2026-12-26 — 0.13.0: smoothed RSI, bottom-turn and regime features; the walk-forward ML skip filter
 
 - **Features** (`spx_features`, every earlier column unchanged): `rsi6_s` / `rsi12_s` (EMA span 3) with slopes,

@@ -196,3 +196,138 @@ def render_library(rows: list[dict]) -> str:
                      f"{'-' if s is None else f'{s:.2f}'} | {'-' if ros is None else f'{ros:.3f}'} | "
                      f"{', '.join(failed) or 'none'} | {r.get('note', '')} |")
     return "\n".join(lines)
+
+
+# ---- the regime study (s14): different members in different regimes, rolled forward year by year -----------------
+
+REGIME_RULES = ("pick", "weight", "pick_add", "ml")
+
+
+def _sortino_d(x) -> float:
+    import math
+
+    x = x.dropna()
+    dn = x[x < 0]
+    if len(x) < 20 or len(dn) < 2:
+        return float("nan")
+    dd = math.sqrt((dn ** 2).sum() / len(x))
+    return float(x.mean() / dd * math.sqrt(252)) if dd > 0 else float("nan")
+
+
+def _regime_weights(X, reg, rule: str, min_days: int, add_flag=None, cap: float = 2.0, feats=None, cut=None):
+    """Weights per regime label from the training rows only; returns {label: weight vector} and an add multiplier."""
+    import numpy as np
+    import pandas as pd
+
+    eq = pd.Series(1.0 / X.shape[1], index=X.columns)
+    out = {}
+    for r in sorted(reg.dropna().unique()):
+        rows = X[reg == r]
+        if len(rows) < min_days:
+            continue
+        s = rows.apply(_sortino_d)
+        if rule in ("pick", "pick_add"):
+            if s.notna().any():
+                w = pd.Series(0.0, index=X.columns)
+                w[s.idxmax()] = 1.0
+                out[r] = w
+        elif rule == "weight":
+            pos = s.clip(lower=0).fillna(0.0)
+            out[r] = pos / pos.sum() if pos.sum() > 0 else eq
+    mult = 1.0
+    if rule == "pick_add" and add_flag is not None:
+        book = X.mean(axis=1)
+        on = add_flag.reindex(book.index).fillna(0) > 0
+        if on.sum() >= 20 and book[on].mean() > book.mean():
+            mult = cap
+    return out, eq, mult
+
+
+def regime_book(home, members: dict, rule: str = "pick", regime_col: str = "regime_vix_curve", first_year: int = 2014,
+                min_days: int = 60, add_col: str = "bottom_turn_5d", cap: float = 2.0, shuffle_seed: int | None = None,
+                features: str = "spx_features") -> dict:
+    """Walk-forward regime allocation over library members' stored daily P&L (stress-normalised, so an equal-weight
+    mix keeps the crash loss of one member). Each January, from training data only, a weight vector per regime label
+    (the label known at the previous close); applied to the next year; the years chained. Rules: `pick` (the best
+    past Sortino in the regime), `weight` (weights by positive past Sortino), `pick_add` (pick, and the whole book x
+    `cap` on `add_col` days if the training data says those days earned above average), `ml` (a multinomial
+    logistic regression on the entry features predicts the best member over the next 5 days). `shuffle_seed`: the
+    control with regime labels shuffled in 21-day blocks. Daily re-weighting of P&L streams approximates switching
+    which campaigns are opened; it is exact only for positions shorter than the switch interval. Returns the chained
+    out-of-sample series and stats against the static equal-weight book."""
+    import numpy as np
+    import pandas as pd
+    from sophie_code.quant import datasets
+
+    if rule not in REGIME_RULES:
+        raise ValueError(f"rule is one of {', '.join(REGIME_RULES)}")
+    ms = {k: member(home, v)["x"] for k, v in members.items()}
+    X = pd.DataFrame(ms).sort_index()
+    X.index = pd.to_datetime(X.index)
+    X = X.fillna(0.0)
+    f = datasets.load(datasets.get(home, features), home=home)
+    f = f.set_index(pd.to_datetime(f["date"])).sort_index()
+    reg = f[regime_col].shift(1).reindex(X.index)
+    if shuffle_seed is not None:
+        rng = np.random.default_rng(shuffle_seed)
+        blocks = np.arange(len(reg)) // 21
+        perm = rng.permutation(blocks.max() + 1)
+        src = np.concatenate([np.where(blocks == b)[0] for b in perm])[: len(reg)]
+        reg = pd.Series(reg.to_numpy()[src], index=reg.index)
+    add = f[add_col].shift(1).reindex(X.index) if add_col in f else None
+    static = X.mean(axis=1)
+    chained, lev = [], []
+    for year in range(first_year, int(X.index.max().year) + 1):
+        cut = pd.Timestamp(year=year, month=1, day=1)
+        nxt = pd.Timestamp(year=year + 1, month=1, day=1)
+        tr, te = X.index < cut, (X.index >= cut) & (X.index < nxt)
+        if not te.any():
+            continue
+        if rule == "ml":
+            from sophie_option_research.mlfilter import ML_INPUTS, _model  # noqa: F401
+            from sklearn.linear_model import LogisticRegression
+            from sklearn.pipeline import make_pipeline
+            from sklearn.preprocessing import StandardScaler
+
+            cols = [c for c in ML_INPUTS if c in f]
+            F = f[cols].shift(1).reindex(X.index)
+            fwd = X[::-1].rolling(5, min_periods=1).sum()[::-1].shift(-1)
+            y = fwd.dropna(how="all").idxmax(axis=1).reindex(X.index)
+            ok = tr & F.notna().all(axis=1).to_numpy() & y.notna().to_numpy() & (X.index < cut - pd.Timedelta(days=7))
+            if ok.sum() >= 250 and y[ok].nunique() > 1:
+                m = make_pipeline(StandardScaler(), LogisticRegression(max_iter=1000))
+                m.fit(F[ok].to_numpy(), y[ok].to_numpy())
+                Ft = F[te].fillna(F[ok].median())
+                pick = pd.Series(m.predict(Ft.to_numpy()), index=X.index[te])
+                r = pd.Series([X.loc[d, p] for d, p in pick.items()], index=pick.index)
+            else:
+                r = static[te]
+            chained.append(r)
+            lev.append(pd.Series(1.0, index=r.index))
+            continue
+        wmap, eq, mult = _regime_weights(X[tr], reg[tr], rule, min_days, add[tr] if add is not None else None, cap)
+        W = pd.DataFrame([wmap.get(g, eq) for g in reg[te]], index=X.index[te]).fillna(0.0)
+        m = pd.Series(1.0, index=W.index)
+        if rule == "pick_add" and add is not None and mult > 1:
+            m = m.where(~(add[te].fillna(0) > 0), mult)
+        chained.append((X[te] * W).sum(axis=1) * m)
+        lev.append(m)
+    oos = pd.concat(chained).sort_index()
+    st = static.reindex(oos.index)
+    by_year = pd.DataFrame({"rule": oos, "static": st}).groupby(oos.index.year).sum()
+    path, spath = oos.cumsum(), st.cumsum()
+    periods = {}
+    from sophie_option_research.evaluate import STRESS_PERIODS
+
+    for name, (a, b) in STRESS_PERIODS.items():
+        w = (oos.index >= a) & (oos.index <= b)
+        if w.any():
+            seg, sseg = path[w], spath[w]
+            periods[name] = {"rule_dd": float((seg - seg.cummax()).min()), "static_dd": float((sseg - sseg.cummax()).min())}
+    return {"rule": rule, "shuffled": shuffle_seed is not None, "members": list(members), "start": f"{oos.index.min():%Y-%m-%d}",
+            "sortino": _sortino_d(oos), "static_sortino": _sortino_d(st),
+            "return_on_stress": float(oos.mean() * 252 / 0.20), "static_return_on_stress": float(st.mean() * 252 / 0.20),
+            "max_dd": float((path - path.cummax()).min()), "static_max_dd": float((spath - spath.cummax()).min()),
+            "years_won": int((by_year["rule"] > by_year["static"]).sum()), "years": int(len(by_year)),
+            "stress_periods": periods, "mean_leverage": float(pd.concat(lev).mean()),
+            "series": oos}

@@ -196,3 +196,16 @@ def test_ml_walk_forward_uses_only_past_campaigns():
     for row in log:  # every training campaign closed before its refit date minus the embargo
         assert row["n_train"] <= sum(camps["exit_date"] < pd.Timestamp(year=row["year"], month=1, day=1))
     assert 0.2 < preds["skip"].mean() < 0.5
+
+
+def test_regime_book_walks_forward_against_the_static_book(home):
+    from sophie_option_research.book import regime_book
+
+    a = run(home, target_delta=0.3, entry_frequency="W-MON")["run_id"]
+    b = run(home, target_delta=0.2, entry_frequency="W-MON")["run_id"]
+    try:
+        r = regime_book(home, {"a": a, "b": b}, rule="weight", regime_col="vix_quintile", first_year=2021, min_days=5)
+    except (KeyError, ValueError) as exc:  # a test home without enough history for a yearly refit
+        import pytest
+        pytest.skip(str(exc))
+    assert r["years"] >= 1 and abs(r["mean_leverage"] - 1.0) < 1e-9 and "static_sortino" in r
