@@ -2,6 +2,13 @@
 
 Newest first. Each entry: what changed, how it was verified, what is next.
 
+## 2026-12-26 — 0.17.1: watch-list rule caps one filter at 2 entries; books track members outside the list
+
+- `monitor.select(max_per_layer=2)`: at most 2 watch-list entries share a filter (structural layers such as the wing
+  not counted); without it one filter (small caps) took 3 of 5 slots.
+- `monitor.track` also tracks `book_members` (a frozen book's members the rule left off the list).
+- 72 tests pass.
+
 ## 2026-12-26 — 0.17.0: attribution, Greeks P&L, the indicator screen, the forward monitor
 
 - **`attribution.py`**: `beta_split` (weekly CAPM and Henriksson-Merton regression on SPY's excess total return, both

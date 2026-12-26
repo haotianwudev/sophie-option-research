@@ -7,7 +7,8 @@ selection studies,
   2. every layer on the run survived its own study (`layer_ok`, the caller's map from layer name to the study's
      verdict: wing, RSI-slope skip with an s17 skill claim, ...); a run with a rejected layer is out;
   3. one run per design (the same option, delta, tenor and layers on another window is a duplicate; the longest
-     window is kept) and one per cell and layer kind;
+     window is kept), one per cell and layer kind, and at most `max_per_layer` (default 2) per filter (structural
+     layers such as the wing not counted), so one filter cannot fill the list;
   4. ranked by Sortino, at most `max_n` (default 5);
   5. plus up to `max_diversifiers` call-side entries whose filter has a skill claim, tracked as book members, and
      the books themselves.
@@ -26,8 +27,9 @@ from pathlib import Path
 WATCH_RULE_VERSION = "2026-12-26"
 BENCHMARK_GATES = ("beats_put_stress", "beats_spy_sortino", "beats_put_sortino", "spy_plus_beats_spy")
 WATCH_RULE = ("one frozen gate short at most, and only a benchmark gate; every layer survived its own study; one run "
-              "per design and per cell x layer kind; top 5 by Sortino; plus call-side diversifiers with an s17 skill "
+              "per design and per cell x layer kind, at most 2 per filter; top 5 by Sortino; plus call-side diversifiers with an s17 skill "
               "claim (as book members) and the books")
+STRUCTURAL = ("wing",)      # layers that shape the position, not when it is sold: not counted by max_per_layer
 STRESS_BUDGET = 0.25        # the stress-period drawdown budget of the gates (share of stress-normalised capital)
 WATCH_DD = 0.5              # status "watch" once a drawdown uses half of the budget ...
 WATCH_SORTINO_DAYS = 63     # ... or the forward Sortino is below 0 after a quarter
@@ -35,7 +37,7 @@ BREACH_VS_BACKTEST = 1.25   # status "breach": drawdown beyond the budget, or 1.
 
 
 def select(rows: list[dict], layer_ok: dict, max_n: int = 5, diversifiers: list[dict] | None = None,
-           max_diversifiers: int = 1) -> dict:
+           max_diversifiers: int = 1, max_per_layer: int = 2) -> dict:
     """rows: {name, run_id, gates, sortino, design, cell, layers: [names], days} per evaluated run; layer_ok:
     {layer name: True/False}; diversifiers: rows of call-side candidates with {skill_claim: bool}. Returns the watch
     list with the reason each run is in or out."""
@@ -61,16 +63,22 @@ def select(rows: list[dict], layer_ok: dict, max_n: int = 5, diversifiers: list[
             by_design[d] = r
         else:
             why[r["name"]] = f"out: duplicate of {keep['name']} (same design, shorter window)"
-    seen = {}
+    seen, per_layer = {}, {}
     for r in sorted(by_design.values(), key=lambda r: -(r.get("sortino") or -9)):
-        key = (r.get("cell"), tuple(sorted(r.get("layers", []))))
+        lk = tuple(sorted(r.get("layers", [])))
+        key = (r.get("cell"), lk)
         if key in seen:
             why[r["name"]] = f"out: same cell and layers as {seen[key]}"
+            continue
+        fk = tuple(la for la in lk if la not in STRUCTURAL)
+        if fk and per_layer.get(fk, 0) >= max_per_layer:
+            why[r["name"]] = f"out: {max_per_layer} runs with the same filter already in"
             continue
         if len(out) >= max_n:
             why[r["name"]] = f"out: below the top {max_n} by Sortino"
             continue
         seen[key] = r["name"]
+        per_layer[fk] = per_layer.get(fk, 0) + 1
         out.append(r)
         why[r["name"]] = "in: one gate short at most, layers supported, top by Sortino"
     div = []
@@ -122,7 +130,8 @@ def track(home, watch: dict, since: str, forward_runs: dict | None = None, books
     from sophie_option_research import book
 
     forward_runs = forward_runs or {}
-    names = {r["name"]: r["run_id"] for r in watch.get("strategies", []) + watch.get("diversifiers", [])}
+    names = {r["name"]: r["run_id"] for r in
+             watch.get("strategies", []) + watch.get("diversifiers", []) + watch.get("book_members", [])}
     ms, rep = {}, {"since": since, "rule_version": watch.get("rule_version"), "strategies": {}, "books": {}}
     for name, rid in names.items():
         back = book.member(home, rid)

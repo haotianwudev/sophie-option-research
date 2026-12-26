@@ -20,6 +20,9 @@ def test_select_applies_the_written_rule():
     assert w["why"]["a_short"].startswith("out: duplicate") and "robustness" in w["why"]["b"]
     assert "2 gates" in w["why"]["c"] and "layer" in w["why"]["d"]
     assert [r["name"] for r in w["diversifiers"]] == ["call"]
+    many = [_row(f"r{i}", {}, 2 - i / 10, f"D{i}", f"c{i}", ["rsi"]) for i in range(4)]
+    w2 = select(many, {"rsi": True})
+    assert [r["name"] for r in w2["strategies"]] == ["r0", "r1"] and "filter already in" in w2["why"]["r2"]
 
 
 def test_status_levels():
