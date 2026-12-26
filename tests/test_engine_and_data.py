@@ -48,7 +48,9 @@ def test_refresh_builds_features_benchmarks_and_coverage(home, monkeypatch):
     closes = lambda n0: pd.DataFrame({"date": DAYS, "close": [n0 + i for i in range(len(DAYS))]})  # noqa: E731
     monkeypatch.setitem(data.SOURCES, "yahoo", lambda t: closes({"^GSPC": 3700, "^VIX": 15, "^VIX3M": 17}[t]))
     monkeypatch.setitem(data.SOURCES, "cboe", lambda sym: closes(1000))
+    monkeypatch.setitem(data.SOURCES, "fred", lambda sid: pd.DataFrame({"date": DAYS, "rate": 0.05}))
     out = data.refresh(home)
+    assert out["tbill_3m"]["rows"] == len(DAYS)
     assert out["spx_features"]["end"] == "2021-12-31" and out["cboe_put"]["rows"] == len(DAYS)
     f = datasets.load(datasets.get(home, "spx_features"), home=home)
     assert f["atm_iv"].between(15, 27).all() and f["atm_iv"].notna().sum() > 200  # from the chain's iv column
@@ -303,3 +305,79 @@ def test_open_legs_fall_back_to_the_last_mark_or_the_ask_and_are_counted():
 def test_run_notes_count_fallback_marks(home):
     r = run(home)
     assert any(n.startswith("marks: ") for n in r["notes"]) and "fallback_mark_share" in r["metrics"]
+
+
+# ---- options_roll/5: fees, stressed fills, interest ---------------------------------------------
+
+def _tbill(home, tmp_path, rate=5.0):
+    from sophie_code.quant import datasets
+
+    pd.DataFrame({"date": DAYS, "rate": [rate] * len(DAYS)}).to_parquet(tmp_path / "tb.parquet", index=False)
+    datasets.add(home, "tbill_3m", str(tmp_path / "tb.parquet"), "series")
+
+
+def test_fees_cost_per_contract_per_side(home):
+    from sophie_code.quant.store import RunStore
+
+    base = run(home)
+    feed = run(home, commission=0.65, fees=0.66)
+    t0, t1 = RunStore(home).trades(base["run_id"]), RunStore(home).trades(feed["run_id"])
+    # no rolls: one sale and one close (expiry exits pay no closing fee in this engine's convention)
+    per = (t0["pnl"] - t1["pnl"]).round(6)
+    assert (per >= 1.31 - 1e-6).all() and (per <= 2.62 + 1e-6).all()
+    assert "fees 0.66" in feed["notes"][1]
+
+
+def test_stress_days_pay_more_of_the_spread(home):
+    base = run(home, features="spx_features")
+    calm = run(home, features="spx_features", stress_if="vix > 100")
+    hot = run(home, features="spx_features", stress_if="vix > 20", stress_fill_ratio=1.0)
+    assert calm["metrics"]["total_return"] == pytest.approx(base["metrics"]["total_return"])
+    assert hot["metrics"]["total_return"] < base["metrics"]["total_return"]
+    assert hot["metrics"]["stress_fill_days"] > 0 and "stress days" in hot["notes"][1]
+
+
+def test_interest_accrues_on_the_account_at_the_tbill_rate(home, tmp_path):
+    from sophie_code.quant.store import RunStore
+
+    from sophie_option_research.roll import with_interest
+
+    _tbill(home, tmp_path, 5.0)
+    base = run(home)
+    paid = run(home, interest="tbill")
+    e0, e1 = RunStore(home).equity(base["run_id"]), RunStore(home).equity(paid["run_id"])
+    days = (e0.index[-1] - e0.index[0]).days
+    earned = paid["metrics"]["interest_earned"]
+    nd = pd.Series(e1.index, index=e1.index).diff().dt.days.fillna(0)
+    expect = float((e1.shift(1).fillna(100_000) * 0.05 * nd / 360).sum())  # the prior day's account x rate x days
+    assert earned == pytest.approx(expect, rel=1e-9) and 0.8 < earned / (100_000 * 0.05 * days / 360) < 1.5
+    assert e1.iloc[-1] - e0.iloc[-1] == pytest.approx(earned, rel=1e-6)
+    flat = pd.Series([100_000.0] * 3, index=pd.to_datetime(["2021-01-04", "2021-01-05", "2021-01-08"]))
+    acct, got = with_interest(flat, pd.Series([3.6], index=pd.to_datetime(["2021-01-01"])), 100_000.0)
+    assert got == pytest.approx(100_000 * 0.036 / 360 + 100_010 * 0.036 * 3 / 360, rel=1e-6)
+    assert "T-bill" in paid["notes"][1]
+
+
+def test_new_cost_params_are_checked(home):
+    from sophie_code.quant import runner
+
+    for bad, msg in (({"interest": "libor"}, "interest is one of"), ({"fees": -1}, "fees is a non-negative"),
+                     ({"stress_fill_ratio": 2}, "stress_fill_ratio"), ({"interest": "tbill"}, "tbill_3m dataset"),
+                     ({"stress_if": "vix > 30"}, "needs features")):
+        with pytest.raises(runner.RunError, match=msg):
+            run(home, **bad)
+
+
+def test_daily_marks_are_saved_per_leg_and_tie_to_the_equity(home):
+    from sophie_code.quant.store import RunStore
+
+    r = run(home, defensive_delta=0.4)
+    store = RunStore(home)
+    m = store.frame(r["run_id"], "marks")
+    t = store.trades(r["run_id"])
+    assert m is not None and set(m["campaign_id"]) == set(t["campaign_id"])
+    assert (m.groupby("campaign_id")["leg"].max() == t.set_index("campaign_id")["n_legs"] - 1).all()  # one leg per roll
+    assert m["quote"].iloc[0] == "entry" and m["mark"].ge(0).all() and m["spot"].notna().all()
+    assert m["iv"].between(0.1, 0.3).all() and m["abs_delta"].dropna().between(0, 1).all()
+    first = m[m["campaign_id"] == t["campaign_id"].iloc[0]]
+    assert first["date"].is_monotonic_increasing

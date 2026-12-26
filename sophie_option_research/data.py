@@ -8,6 +8,7 @@ sophie-pipeline's spx_chain_sync):
 | spx_features | the feature matrix entry filters read (features.COLUMNS)    | SPX, VIX, VIX3M closes (yfinance) + ATM IV from spx_chain |
 | cboe_put     | CBOE S&P 500 PutWrite index: the "just sell puts" benchmark | Cboe's official daily history file |
 | bxm          | CBOE S&P 500 BuyWrite index (covered calls)                 | Cboe's official daily history file |
+| tbill_3m     | 3-month T-bill rate, % a year (secondary market, discount)  | FRED DTB3 (the interest `options_roll` pays on equity) |
 
 Caches only grow: a source that answers with fewer rows (on 2026-12-24 Yahoo returned one row for ^BXM, and
 the old loader overwrote 17 years with it) is merged in, never written over the cache.
@@ -20,10 +21,11 @@ import os
 from pathlib import Path
 
 CHAIN = "spx_chain"
-FEATURES, PUT, BXM = "spx_features", "cboe_put", "bxm"
+FEATURES, PUT, BXM, TBILL = "spx_features", "cboe_put", "bxm", "tbill_3m"
 YAHOO = {"spx": "^GSPC", "vix": "^VIX", "vix3m": "^VIX3M"}
 CBOE = {PUT: "PUT", BXM: "BXM"}
 CBOE_URL = "https://cdn.cboe.com/api/global/us_indices/daily_prices/{sym}_History.csv"
+FRED_URL = "https://fred.stlouisfed.org/graph/fredgraph.csv?id={sid}"
 START = "1999-01-01"
 
 
@@ -83,7 +85,23 @@ def cboe_history(sym: str):
     return out
 
 
-SOURCES = {"yahoo": yahoo_closes, "cboe": cboe_history}
+def fred_series(sid: str = "DTB3"):
+    """date, rate (% a year) from FRED's CSV for one series; FRED's "." (no value) rows are dropped."""
+    import httpx
+    import pandas as pd
+
+    r = httpx.get(FRED_URL.format(sid=sid), follow_redirects=True, timeout=60, headers={"User-Agent": "Mozilla/5.0"})
+    r.raise_for_status()
+    df = pd.read_csv(io.StringIO(r.text))
+    date_col = "observation_date" if "observation_date" in df.columns else df.columns[0]
+    out = pd.DataFrame({"date": pd.to_datetime(df[date_col]).astype("datetime64[ns]"),
+                        "rate": pd.to_numeric(df[sid], errors="coerce")}).dropna()
+    if out.empty:
+        raise RuntimeError(f"FRED's {sid} file had no rows")
+    return out
+
+
+SOURCES = {"yahoo": yahoo_closes, "cboe": cboe_history, "fred": fred_series}
 
 
 # ---- ATM IV from the chain archive ---------------------------------------------------------------
@@ -202,6 +220,17 @@ def refresh(home, log=lambda *_: None) -> dict:
                      description=f"CBOE {sym} index daily close from Cboe's own history file "
                                  f"({'PutWrite: the just-sell-puts benchmark' if sym == 'PUT' else 'BuyWrite: covered calls'}).")
         out[name] = {"rows": len(b), "end": f"{b['date'].max():%Y-%m-%d}", "path": str(path)}
+    tpath = root / "benchmarks" / f"{TBILL}.parquet"
+    try:
+        tb = merge_cache(tpath, SOURCES["fred"]("DTB3"))
+    except Exception as exc:  # noqa: BLE001 - offline: keep the cache
+        tb = pd.read_parquet(tpath) if tpath.exists() else None
+        out["notes"].append(f"DTB3: {exc}; " + ("used the cache" if tb is not None else "T-bill series not built"))
+    if tb is not None:
+        datasets.add(home, TBILL, str(tpath), "series",
+                     description="3-month T-bill secondary market rate (FRED DTB3), % a year: the interest options_roll "
+                                 "pays on the account with interest='tbill'.")
+        out[TBILL] = {"rows": len(tb), "end": f"{tb['date'].max():%Y-%m-%d}", "path": str(tpath)}
     try:
         import json
 
@@ -221,7 +250,7 @@ def status(home) -> list[dict]:
     from sophie_code.quant import datasets
 
     rows = []
-    for name in (CHAIN, FEATURES, PUT, BXM):
+    for name in (CHAIN, FEATURES, PUT, BXM, TBILL):
         try:
             ds = datasets.get(home, name)
         except datasets.DatasetError:

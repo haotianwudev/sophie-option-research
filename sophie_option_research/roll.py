@@ -61,6 +61,14 @@ side), `quantity` 1, `size_round` "none", `capital` 100000, `root`. `entry_filte
   spot - OTM, 10% of strike for puts / of spot for calls), per contract, at the entry's spot and each leg's opening
   premium) would pass that share of the equity then, e.g. 0.5. Reported as `max_margin_share`.
 
+- **costs** (options_roll/5): `commission` and `fees` (exchange + regulatory), each per contract per side (SPX:
+  about 0.65 + 0.66); `stress_if`, an expression over `features` (e.g. `"vix > 30"`): fills on those days pay
+  `stress_fill_ratio` (default 1.0, the whole half-spread) instead of `fill_ratio`. Judge results at `fill_ratio`
+  0.75 and with stressed fills, not only at 0.5.
+- **interest** `"tbill"`: the account earns the 3-month T-bill rate (`interest_data`, default `tbill_3m` from FRED
+  DTB3; actual/360, the prior day's rate on the prior day's value), as the cash collateral behind the PUT index does.
+  Without it returns are below a like-for-like comparison with `cboe_put`. Reported as `interest_earned`.
+
 Example:
 ```json
 {"name": "SPXW 30d put, defensive roll at 0.5", "engine": "options_roll", "data": "spx_chain",
@@ -72,6 +80,10 @@ VIX-sized puts with a regime cap:
 {"params": {"target_delta": 0.2, "entry_dte": 45, "entry_frequency": "W-MON", "features": "spx_features",
             "size": "1 - vix_rank", "max_open": "1 + (vix >= 15)", "root": "SPXW"}}
 ```
+Saved per run (options_roll/5): `marks.parquet`, one row per open leg per close: campaign_id, leg (0 = first sale, then
+one per roll), date, expiration, strike, mark (per unit), abs_delta, iv, spot, contracts, quote (entry / mid / no_bid /
+crossed / carried). Read it with `runs` / RunStore.frame(run_id, "marks") for where in a trade's life P&L is earned.
+
 Marks: an open leg is valued at the day's mid; with no quote that day, or a crossed one (ask < bid), at its last
 mark; with no bid, at the ask (what buying it back would cost). The notes count each kind, with a warning over 5%
 of leg-days. Fills always use the real quote.
@@ -85,8 +97,12 @@ DEFAULTS = {"target_delta": 0.30, "entry_dte": 45, "dte_tolerance": 12, "exit_dt
             "min_bid": 0.05, "entry_frequency": "MS", "fill_ratio": 0.5, "commission": 0.0, "quantity": 1,
             "capital": 100_000.0, "close_below_delta": None, "close_above_delta": None, "close_min_dte": 7,
             "max_open": None, "size": None, "size_round": "none", "option_type": "put", "roll_if": None,
-            "roll_cooldown_days": None, "max_margin": None}
-EXTRA = {"root", "entry_filter", "features"}
+            "roll_cooldown_days": None, "max_margin": None, "fees": 0.0, "interest": None, "stress_if": None,
+            "stress_fill_ratio": 1.0}
+EXTRA = {"root", "entry_filter", "features", "interest_data"}
+INTEREST = ("tbill",)
+MARK_COLUMNS = ["campaign_id", "leg", "date", "expiration", "strike", "mark", "abs_delta", "iv", "spot", "contracts",
+                "quote"]
 SIZE_ROUND = ("none", "contracts")
 OPTION_TYPES = {"put": "p", "call": "c"}
 MULTIPLIER = 100
@@ -117,6 +133,8 @@ class RollConfig:
     roll_if: str | None = None
     roll_cooldown_days: int | None = None
     max_margin: float | None = None
+    fees: float = 0.0
+    stress_fill_ratio: float = 1.0
 
     @classmethod
     def from_params(cls, params: dict) -> "RollConfig":
@@ -192,6 +210,15 @@ def regt_margin(option_type: str, strike: float, spot: float, premium: float) ->
     return premium + max(0.15 * spot - otm, floor)
 
 
+def _iv(row):
+    """The quote's implied volatility (the dataset's `implied_volatility`, or a raw `iv` column), or None."""
+    for k in ("implied_volatility", "iv"):
+        v = row.get(k)
+        if v is not None:
+            return v
+    return None
+
+
 def _intrinsic(option_type: str, strike: float, spot: float) -> float:
     return max(strike - spot, 0.0) if option_type == "put" else max(spot - strike, 0.0)
 
@@ -208,7 +235,8 @@ def _mark(row, prev: float) -> tuple[float, str]:
 
 
 def simulate(puts, cfg: RollConfig, entry_dates, trading_dates, spot_by_date, sizes=None, caps=None, roll_ok=None,
-             capital: float | None = None, skips: dict | None = None, marks: dict | None = None):
+             capital: float | None = None, skips: dict | None = None, marks: dict | None = None, stress=None,
+             mark_rows: list | None = None):
     """(legs, campaigns, values). values: rows (campaign_id, date, value), the campaign's value at that close
     after the day's events: realised P&L so far plus the open leg's mark (premium received minus today's mid).
     sizes / caps: {entry date: size multiplier / max open campaigns} from the `size` / `max_open` expressions
@@ -217,7 +245,10 @@ def simulate(puts, cfg: RollConfig, entry_dates, trading_dates, spot_by_date, si
     that many calendar days after any roll. `max_margin`: no new campaign when the Reg T margin of every open leg
     plus the new one would pass that share of the equity at the entry (capital + every campaign's value then).
     marks (a dict, filled in): open-leg days ("leg_days") and how many were marked by a fallback ("carried": no
-    quote, "crossed", "no_bid"; see `_mark`).
+    quote, "crossed", "no_bid"; see `_mark`). stress: {date: bool} from `stress_if` (None: never): fills on a true day
+    pay `stress_fill_ratio` of the half-spread instead of `fill_ratio`. mark_rows (a list, filled in): one row per open
+    leg per close (campaign, leg number, date, expiration, strike, mark per unit, |delta|, iv, spot, contracts,
+    quote kind), the run's `marks` frame.
     skips (a dict, filled in): how many entries each rule skipped. Campaigns are simulated in entry order, so everything a later entry looks at (rolls, open legs, values) is
     already known and lies on or before its date."""
     side = cfg.option_type
@@ -231,8 +262,17 @@ def simulate(puts, cfg: RollConfig, entry_dates, trading_dates, spot_by_date, si
     roll_dates, open_legs = [], []  # every roll's date; (open, close, strike, units, premium) of every leg
     settled, active = 0.0, []  # the margin cap's equity: closed campaigns' final values; open ones' (dates, values)
     legs, camps, values = [], [], []
-    sell = lambda r: r["mid"] - cfg.fill_ratio * r["half"]  # noqa: E731
-    buy = lambda r: r["mid"] + cfg.fill_ratio * r["half"]  # noqa: E731
+    def note_mark(cid, leg, date, exp, strike, mark, delta, iv, n, kind):
+        if mark_rows is not None:
+            mark_rows.append((cid, leg, date, exp, float(strike), float(mark), float(delta) if delta == delta else None,
+                              None if iv is None or iv != iv else float(iv), float(spot_by_date.get(date, float("nan"))),
+                              float(n), kind))
+
+    def ratio(date):  # the share of the half-spread paid: stress days (stress_if true) pay stress_fill_ratio
+        return cfg.stress_fill_ratio if stress is not None and stress.get(date, False) else cfg.fill_ratio
+
+    sell = lambda r, d: r["mid"] - ratio(d) * r["half"]  # noqa: E731
+    buy = lambda r, d: r["mid"] + ratio(d) * r["half"]  # noqa: E731
 
     frees = []  # per campaign, the date its slot frees: its close, or the day it goes into run-off
     for cid, entry in enumerate(entry_dates):
@@ -248,7 +288,7 @@ def simulate(puts, cfg: RollConfig, entry_dates, trading_dates, spot_by_date, si
             skip("size")
             continue
         q = n * MULTIPLIER
-        fee = cfg.commission * n
+        fee = (cfg.commission + cfg.fees) * n
         try:
             day = puts.loc[entry]
         except KeyError:
@@ -281,7 +321,7 @@ def simulate(puts, cfg: RollConfig, entry_dates, trading_dates, spot_by_date, si
                 continue
             margin = (used + new) / eq
         exp, strike = pick.name[0], pick.name[1]
-        open_date, open_px, open_delta, last = entry, sell(pick), pick["abs_delta"], pick
+        open_date, open_px, open_delta, last = entry, sell(pick, entry), pick["abs_delta"], pick
         mark = float(pick["mid"])
         realized = -fee
         rolls = n_def = n_off = n_time = 0
@@ -290,10 +330,11 @@ def simulate(puts, cfg: RollConfig, entry_dates, trading_dates, spot_by_date, si
         free = None
         v0 = len(values)
         values.append((cid, entry, realized + (open_px - pick["mid"]) * q))
+        note_mark(cid, 0, entry, exp, strike, pick["mid"], pick["abs_delta"], _iv(pick), n, "entry")
         pos = trading_dates.searchsorted(entry) + 1
         while True:
             if pos >= len(trading_dates):  # the data ends with the leg open: close at the last quote
-                clegs.append(_leg(cid, open_date, trading_dates[-1], exp, strike, open_px, buy(last), open_delta,
+                clegs.append(_leg(cid, open_date, trading_dates[-1], exp, strike, open_px, buy(last, trading_dates[-1]), open_delta,
                                   last["abs_delta"], "data_end", q, fee))
                 realized += clegs[-1]["pnl"]
                 values.append((cid, trading_dates[-1], realized))
@@ -310,6 +351,7 @@ def simulate(puts, cfg: RollConfig, entry_dates, trading_dates, spot_by_date, si
             marks["leg_days"] += 1
             if row is None:  # no quote today: carry the position at its last mark
                 marks["carried"] += 1
+                note_mark(cid, rolls, date, exp, strike, mark, float("nan"), None, n, "carried")
                 values.append((cid, date, realized + (open_px - mark) * q))
                 pos += 1
                 continue
@@ -318,6 +360,7 @@ def simulate(puts, cfg: RollConfig, entry_dates, trading_dates, spot_by_date, si
             if kind != "mid":
                 marks[kind] += 1
             d = row["abs_delta"]
+            note_mark(cid, rolls, date, exp, strike, mark, d, _iv(row), n, kind)
             if d == d:
                 max_delta = max(max_delta, d)
             dte = (exp - date).days
@@ -344,7 +387,7 @@ def simulate(puts, cfg: RollConfig, entry_dates, trading_dates, spot_by_date, si
             if reason in ("defensive_roll", "offensive_roll", "time_roll") and roll_ok is not None \
                     and not roll_ok.get(date, False):
                 reason = "no_roll"  # roll_if is false today (or unknown): close instead of re-selling
-            clegs.append(_leg(cid, open_date, date, exp, strike, open_px, buy(row), open_delta, d, reason, q, fee))
+            clegs.append(_leg(cid, open_date, date, exp, strike, open_px, buy(row, date), open_delta, d, reason, q, fee))
             realized += clegs[-1]["pnl"]
             nxt = None
             if reason in ("defensive_roll", "offensive_roll", "time_roll"):
@@ -362,9 +405,10 @@ def simulate(puts, cfg: RollConfig, entry_dates, trading_dates, spot_by_date, si
             n_time += reason == "time_roll"
             realized -= fee
             exp, strike = nxt.name[0], nxt.name[1]
-            open_date, open_px, open_delta, last = date, sell(nxt), nxt["abs_delta"], nxt
+            open_date, open_px, open_delta, last = date, sell(nxt, date), nxt["abs_delta"], nxt
             mark = float(nxt["mid"])
             values.append((cid, date, realized + (open_px - nxt["mid"]) * q))
+            note_mark(cid, rolls, date, exp, strike, mark, nxt["abs_delta"], _iv(nxt), n, "entry")
             pos += 1
         legs.extend(clegs)
         open_legs.extend((x["open_date"], x["close_date"], x["strike"], n, x["open_price"]) for x in clegs)
@@ -400,6 +444,30 @@ def daily_equity(values, trading_dates, capital: float):
     v = pd.DataFrame(values, columns=["cid", "date", "value"]).drop_duplicates(["cid", "date"], keep="last")
     wide = v.pivot(index="date", columns="cid", values="value").reindex(trading_dates).ffill().fillna(0.0)
     return capital + wide.sum(axis=1)
+
+
+def with_interest(equity, rates, capital: float):
+    """The account with interest: each day it earns the prior day's T-bill rate (% a year, actual/360, the last known
+    rate carried forward) on the prior day's account value, plus that day's change in the options' value. Returns
+    (account, interest earned in total). `rates`: a Series of % a year indexed by date."""
+    import pandas as pd
+
+    eq = equity.sort_index()
+    r = rates.sort_index()
+    r = r[~r.index.duplicated(keep="last")].reindex(r.index.union(eq.index)).ffill().reindex(eq.index)
+    if r.isna().any():
+        raise ValueError(f"no T-bill rate on or before {r[r.isna()].index[0]:%Y-%m-%d}")
+    change = eq.diff().fillna(eq.iloc[0] - capital)
+    days = pd.Series(eq.index, index=eq.index).diff().dt.days.fillna(0)
+    out, acct, earned = [], float(capital), 0.0
+    prev_rate = float(r.iloc[0])
+    for d, dv, nd, rate in zip(eq.index, change, days, r):
+        accrued = acct * prev_rate / 100.0 * nd / 360.0
+        earned += accrued
+        acct += accrued + float(dv)
+        out.append(acct)
+        prev_rate = float(rate)
+    return pd.Series(out, index=eq.index, dtype=float), earned
 
 
 def feature_values(home, features: str, expr: str, start=None, end=None) -> dict:
@@ -438,7 +506,7 @@ class RollEngine(Engine):
     summary = "short-put or short-call campaigns with defensive / offensive / time rolls, marked to market daily (option research plugin)"
 
     def version(self) -> str:
-        return "options_roll/4"  # 2: size and expression max_open; 3: calls, roll_if, roll_cooldown_days, max_margin (put results unchanged); 4: no-bid legs marked at the ask, crossed quotes carry the last mark
+        return "options_roll/5"  # 5: saved daily marks (marks.parquet), fees, interest on the account, stressed fills (all off by default); 2: size and expression max_open; 3: calls, roll_if, roll_cooldown_days, max_margin (put results unchanged); 4: no-bid legs marked at the ask, crossed quotes carry the last mark
 
     def guide(self) -> str:
         return GUIDE
@@ -457,6 +525,25 @@ class RollEngine(Engine):
         mm = p.get("max_margin")
         if mm is not None and not (isinstance(mm, (int, float)) and 0 < mm <= 10):
             errors.append("max_margin is the largest Reg T margin as a share of equity, e.g. 0.5")
+        if p.get("interest") is not None and p["interest"] not in INTEREST:
+            errors.append(f"interest is one of {', '.join(INTEREST)} (the 3-month T-bill rate on the account) or unset")
+        if p.get("interest") and self.home is not None:
+            from sophie_code.quant import datasets as _ds
+
+            try:
+                src = _ds.get(self.home, str(p.get("interest_data", "tbill_3m")).lower())
+                if src.role != "series":
+                    errors.append(f"interest_data must be a series dataset; {src.name} is {src.role}")
+            except _ds.DatasetError:
+                errors.append("interest='tbill' needs the tbill_3m dataset: run option_data_refresh (FRED DTB3)")
+        for k in ("fees", "commission"):
+            v = p.get(k, 0.0)
+            if not (isinstance(v, (int, float)) and v >= 0):
+                errors.append(f"{k} is a non-negative amount per contract per side")
+        if not 0 <= float(p.get("stress_fill_ratio", 1.0)) <= 1:
+            errors.append("stress_fill_ratio is the share of the half-spread paid on stress days: 0 to 1")
+        if p.get("stress_if") is not None and not isinstance(p["stress_if"], str):
+            errors.append('stress_if is an expression over features, e.g. "vix > 30"')
         td = p.get("target_delta", DEFAULTS["target_delta"])
         if not (isinstance(td, (int, float)) and 0 < td < 1):
             errors.append("target_delta is an absolute put delta between 0 and 1, e.g. 0.3")
@@ -479,7 +566,7 @@ class RollEngine(Engine):
             errors.append(f"size_round is one of {', '.join(SIZE_ROUND)}")
         if p.get("roll_if") is not None and not isinstance(p["roll_if"], str):
             errors.append('roll_if is an expression over features, e.g. "vix > 15"')
-        for k in ("size", "max_open", "roll_if"):
+        for k in ("size", "max_open", "roll_if", "stress_if"):
             expr = p.get(k)
             if not isinstance(expr, str):
                 continue
@@ -545,14 +632,24 @@ class RollEngine(Engine):
         if isinstance(p.get("roll_if"), str):  # read on roll days, which can run past `end`: to the loaded end
             roll_ok = {d: v > 0 for d, v in feature_values(self.home, p["features"], p["roll_if"], spec.start,
                                                           load_end).items()}
-        skips, marks = {}, {}
+        stress = None
+        if isinstance(p.get("stress_if"), str):  # fills can happen after `end` (exits, rolls): to the loaded end
+            stress = {d: v > 0 for d, v in feature_values(self.home, p["features"], p["stress_if"], spec.start,
+                                                         load_end).items()}
+        skips, marks, mark_rows = {}, {}, []
         legs, camps, values = simulate(puts, cfg, entries, trading, spot, sizes, caps, roll_ok, float(p["capital"]), skips,
-                                       marks)
+                                       marks, stress, mark_rows)
+        mark_frame = pd.DataFrame(mark_rows, columns=MARK_COLUMNS)
         skipped = len(entries) - len(camps)
         one, eq_at = skips.pop("margin_one_contract", None), skips.pop("margin_equity", None)
         last = max([c["exit_date"] for c in camps] + [window[-1]])
         cal = trading[(trading >= window[0]) & (trading <= last)]
         equity = daily_equity(values, cal, float(p["capital"]))
+        interest_earned = None
+        if p.get("interest") == "tbill":
+            rates = datasets.load(datasets.get(self.home, str(p.get("interest_data", "tbill_3m")).lower()), home=self.home)
+            col = "rate" if "rate" in rates.columns else [c for c in rates.columns if c != "date"][0]
+            equity, interest_earned = with_interest(equity, rates.set_index("date")[col], float(p["capital"]))
         trades = pd.DataFrame(camps) if camps else pd.DataFrame({"pnl": []})
         if legs:
             pd.DataFrame(legs).to_parquet(workdir / "legs.parquet", index=False)
@@ -560,7 +657,12 @@ class RollEngine(Engine):
                  + (" (skipped: " + ", ".join(f"{k} {v}" for k, v in skips.items() if isinstance(v, int)) + ")" if skipped else "")
                  + "; equity marked to market daily at mid",
                  f"fills: {cfg.fill_ratio:.0%} of the half-spread on every sale and buy-back"
-                 + (f", commission {cfg.commission} per contract per side" if cfg.commission else ", no commission")]
+                 + (f", commission {cfg.commission} + fees {cfg.fees} per contract per side" if cfg.commission or cfg.fees
+                    else ", no commission or fees")
+                 + (f"; stress days ({p['stress_if']}) pay {cfg.stress_fill_ratio:.0%} of the half-spread"
+                    if stress is not None else "")
+                 + (f"; interest: the account earns the 3-month T-bill rate ({interest_earned:,.0f} in total)"
+                    if interest_earned is not None else "; no interest on the account (cboe_put earns T-bill interest)")]
         n_days = marks.get("leg_days", 0)
         fallback = marks.get("carried", 0) + marks.get("crossed", 0) + marks.get("no_bid", 0)
         if n_days:
@@ -579,7 +681,8 @@ class RollEngine(Engine):
                          + (" (no campaign could start: raise capital or max_margin, or size below 1 contract)" if not camps else ""))
         if camps:
             t = trades
-            extra = {"campaigns": len(t), "fallback_mark_share": fallback / n_days if n_days else None, "avg_legs": float(t["n_legs"].mean()),
+            extra = {"campaigns": len(t), "interest_earned": interest_earned,
+                     "stress_fill_days": int(sum(stress.values())) if stress is not None else None, "fallback_mark_share": fallback / n_days if n_days else None, "avg_legs": float(t["n_legs"].mean()),
                      "avg_contracts": float(t["contracts"].mean()),
                      "defensive_rolls": int(t["n_defensive"].sum()), "offensive_rolls": int(t["n_offensive"].sum()),
                      "time_rolls": int(t["n_time"].sum()),
@@ -588,7 +691,8 @@ class RollEngine(Engine):
         else:
             if not skips.get("max_margin"):
                 warns.append(f"zero campaigns: no {cfg.option_type} matched target_delta / entry_dte / min_bid on the entry dates")
-        return EngineResult(equity=equity, trades=trades, metrics=extra, notes=notes, warnings=warns)
+        return EngineResult(equity=equity, trades=trades, metrics=extra, notes=notes, warnings=warns,
+                            frames={"marks": mark_frame})
 
     def _entries(self, spec, p, window):
         """The schedule (`entry_frequency`, each date moved to the next trading day) gives the candidate dates;

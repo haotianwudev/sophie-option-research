@@ -2,6 +2,26 @@
 
 Newest first. Each entry: what changed, how it was verified, what is next.
 
+## 2026-12-26 — 0.3.0: costs, interest and saved daily marks (options_roll/5; plan releases 2 and 3)
+
+Releases 2 and 3 of SOPHIE wiki `how-to-develop/spx-option-writing-research-plan`. Every new param is off by default, so a
+spec without them gives the same numbers as options_roll/4 (the run id changes with the engine version).
+- **Fees:** `fees` (exchange + regulatory) beside `commission`, each per contract per side (SPX about 0.65 + 0.66).
+- **Stressed fills:** `stress_if`, an expression over `features` (e.g. `"vix > 30"`): fills on those days pay
+  `stress_fill_ratio` (default 1.0) of the half-spread instead of `fill_ratio`; read to the loaded end, since exits
+  and rolls can fall after `end`. Metric `stress_fill_days`.
+- **Interest:** `interest: "tbill"`: the account earns the 3-month T-bill rate (`interest_data`, default `tbill_3m`,
+  % a year, actual/360, the prior day's rate on the prior day's value, the last rate carried forward;
+  `roll.with_interest`). Metric `interest_earned`; the notes say when there is none (cboe_put earns T-bill interest).
+  `data.refresh` now builds `tbill_3m` from FRED DTB3 (`data.fred_series`, a replaceable source; the cache never shrinks).
+- **Saved marks:** `marks.parquet` per run (needs sophie-code >= 0.28.36, `EngineResult.frames`): one row per open leg
+  per close: campaign_id, leg (0, then one per roll), date, expiration, strike, mark per unit, abs_delta, iv, spot,
+  contracts, quote (entry / mid / no_bid / crossed / carried).
+- **Verified:** 37 tests (5 new: fees per contract per side, stress days cost more and a never-true stress matches the
+  base, interest equals the prior-day account x rate x days and the equity gap equals it, the new params' checks,
+  marks per leg that tie to the campaigns); the refresh test stubs FRED.
+- **Next:** release 4 (two-leg verticals: put and call credit spreads).
+
 ## 2026-12-26 — research reset: the old platform and every study removed (no code change)
 
 The user's call: start the option research clean. Removed: `legacy/` (the old standalone platform: notebooks, `src/lab/`,
