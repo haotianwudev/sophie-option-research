@@ -2,6 +2,17 @@
 
 Newest first. Each entry: what changed, how it was verified, what is next.
 
+## 2026-12-26 — research reset: the old platform and every study removed (no code change)
+
+The user's call: start the option research clean. Removed: `legacy/` (the old standalone platform: notebooks, `src/lab/`,
+the FastAPI + Next.js viewer, configs), the untracked `results/` (201 runs on optopsy 2.3), the 15 study records
+(spx-write-rules 14, spx-option-research 1), 381 stored option runs and 21 option sweeps in SOPHIE's run store, the 6 / 191 /
+1 rows of `option_research_run` / `_equity` / `_evaluation` in the Sophie Postgres (tables kept), and the quant-wiki pages
+written from those studies. Backup and its manifest: `D:\sophie-data\backups\option-research-reset-2026-12-26.tgz`
+(`.manifest.txt` beside it; checked before anything was removed). Raw chain data (`data/`, `spx_eod_2023/`, `spx option/`)
+kept. The plugin's code is unchanged. Next: the data and code releases and the new research program in SOPHIE's wiki,
+`how-to-develop/spx-option-writing-research-plan`.
+
 ## 2026-12-25 — 0.2.8: options_roll counts fallback marks; no-bid legs marked at the ask (options_roll/4)
 
 Outcome of the vol-surface debate: before fitting an SVI surface to mark gaps, we measured how often a held leg has no

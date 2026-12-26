@@ -17,5 +17,6 @@ A SOPHIE plugin (see README.md). Before any change:
 4. Generic pieces belong in sophie-code's core, as an extension point there, not here: marking positions, cost
    models, the strategy record. Data belongs in sophie-pipeline (archive, sync, repairs).
 5. Engines: bump the `/N` in `version()` when a change alters results, so old stored runs are not reused.
-6. `legacy/` is the old standalone platform, kept read-only for reference. Do not build on it.
+6. The old standalone platform (`legacy/`) and every study built on it were removed in the 2026-12-26 research reset;
+   new research follows SOPHIE's wiki page `how-to-develop/spx-option-writing-research-plan`.
 7. Every change adds a dated entry to docs/PROGRESS.md and updates README.md where users would notice.

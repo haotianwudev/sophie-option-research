@@ -3,7 +3,9 @@
 Written 2026-12-24. Status: **built** (0.1.0, steps 1-6 below; step 7's reruns started). This repo, once a
 standalone platform (9 notebooks, `src/lab/`, a FastAPI + Next.js viewer, a parquet results store), is now the
 plugin package, like sophie-paper-research and sophie-factor-research (sophie-code DESIGN.md rule 12c: a plugin
-that stands on its own lives in its own repo). The old platform is in `legacy/`, kept read-only.
+that stands on its own lives in its own repo). The old platform was kept in `legacy/` until the 2026-12-26 research
+reset removed it (git history keeps it). **What comes next is planned in SOPHIE's wiki:
+`how-to-develop/spx-option-writing-research-plan` (data, code releases, the new research program).**
 
 ## 0. Decisions
 
@@ -36,7 +38,7 @@ that stands on its own lives in its own repo). The old platform is in `legacy/`,
 | `sizing.py` (08) | `option_sizing` | fixed vs VIX-scaled vs half-Kelly on a run's trades |
 | `explain.py`, `db.py` (07), `/option-research-explain` | `option_study` record + `option_publish`* | memo with automatic caveats and the kill-criteria verdict; Postgres upsert |
 | `api/` + `web/` viewer | viewer tab **Options** (`sophie_code.viewer_tabs`) | studies with their variants and verdicts; chain coverage and the sync status |
-| `configs/*.yaml`, notebook studies | study records in the `spx-option-research` project | rerun as studies through SOPHIE (vrp-filter-short-put: in-sample done, holdout left to the user) |
+| `configs/*.yaml`, notebook studies | study records in the `spx-option-research` project | retired in the 2026-12-26 reset with every study built on the old platform; new studies follow the research plan |
 
 ## 2. How the plugin works with SOPHIE
 
