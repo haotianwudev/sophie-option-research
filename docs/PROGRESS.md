@@ -2,6 +2,22 @@
 
 Newest first. Each entry: what changed, how it was verified, what is next.
 
+## 2026-12-26 — 0.17.0: attribution, Greeks P&L, the indicator screen, the forward monitor
+
+- **`attribution.py`**: `beta_split` (weekly CAPM and Henriksson-Merton regression on SPY's excess total return, both
+  stress-normalised, Newey-West t), `regime_labels` / `breakdown` (return on stress per year, market state, VIX x
+  curve, 6-month trend, era), `drawdown_episodes` (SPX falls of 10%+), `greeks_pnl` (daily P&L split into delta,
+  gamma, theta, vega, residual and costs from the saved marks; `hedged` = total - delta). Studies s18, s19, s21.
+- **`screen.py`**: the IC screen (`targets`, `screen`, `bh`, `passes`: descriptive only, it failed its check) and the
+  campaign replay (`weekly`, `replay`, `expanding_pct`, `replay_screen`): a skip rule applied to a stored parent's
+  campaigns against random skips of the same weeks, which reproduced the full backtests (study s20). Indicator
+  library: `GROUPS` (10 groups), `sophie_technicals` (the Sophie site's technical screener formulas on SPX),
+  `market_signals` (credit, rates, dollar, copper/gold, oil, gold and bond vol, small caps, breadth, sector
+  dispersion, ...; prior close), `calendar_signals`.
+- **`monitor.py`** + tool **`option_monitor`**: the watch list by a written rule (`select`, `WATCH_RULE`), tracking
+  since the freeze from registered forward runs, status ok / watch / breach (`track`, `format_report`).
+- 72 tests pass (new: attribution, Greeks split, replay, technicals, monitor).
+
 ## 2026-12-26 — 0.16.1: weekly regime decisions; random-skip controls at any rate
 
 - **`regime_book(decide="W-MON")`**: the regime label is read on the weekly entry day (the label known at the prior

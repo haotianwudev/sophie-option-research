@@ -1,6 +1,6 @@
 """The plugin's tools (* asks first): option_data_status, option_data_refresh*, option_metrics, option_sizing,
 option_walk_forward, option_metalabel, option_study, option_publish*, option_evaluate, option_register,
-option_grid, option_book, option_library. Every reply ends with the next step."""
+option_grid, option_book, option_library, option_monitor. Every reply ends with the next step."""
 
 from __future__ import annotations
 
@@ -415,6 +415,35 @@ def make_tools(home, settings) -> list:
             return f"Error: {exc}"
         return f"Idea register on {register.HUB} rewritten: {n} studies."
 
+    @tool
+    def option_monitor(since: str = "", forward_runs: dict | None = None) -> str:
+        """The forward-test monitor of the open project: each strategy on its watch list (monitor/watchlist.json,
+        chosen by monitor.WATCH_RULE) and its books, tracked since the freeze date `since` (default: the list's
+        freeze_date) from their registered forward runs (`forward_runs` {name: run_id}; default: the list's), with
+        status ok / watch / breach against the stress budget and the backtest. Writes monitor/<today>.md."""
+        import datetime as _dt
+
+        from sophie_code.projects.store import ProjectStore
+
+        from sophie_option_research import monitor
+
+        if not project:
+            return "No project open: the watch list belongs to a project."
+        pdir = ProjectStore(settings.home).dir(project)
+        watch = monitor.load_watch(pdir)
+        if not watch:
+            return "No monitor/watchlist.json in the project yet: build it with monitor.select (see its rule)."
+        day = since or watch.get("freeze_date")
+        if not day:
+            return "No freeze date: pass since, or set freeze_date in the watch list."
+        try:
+            rep = monitor.track(home, watch, day, forward_runs or watch.get("forward_runs") or {}, watch.get("books"))
+        except (ValueError, KeyError) as exc:
+            return f"Error: {exc}"
+        text = monitor.format_report(rep)
+        atomic_write(pdir / "monitor" / f"{_dt.date.today():%Y-%m-%d}.md", text)
+        return text
+
     return [option_data_status, option_data_refresh, option_metrics, option_sizing, option_walk_forward,
             option_metalabel, option_study, option_publish, option_evaluate, option_register, option_grid, option_book,
-            option_library]
+            option_library, option_monitor]

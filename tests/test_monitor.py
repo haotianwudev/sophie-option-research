@@ -1,0 +1,31 @@
+from sophie_option_research.monitor import select, status
+
+
+def _row(name, gates, sortino, design, cell="c", layers=(), days=100):
+    return {"name": name, "run_id": name, "gates": gates, "sortino": sortino, "design": design, "cell": cell,
+            "layers": list(layers), "days": days}
+
+
+def test_select_applies_the_written_rule():
+    rows = [
+        _row("a", {"beats_put_stress": False, "dsr_ok": True}, 1.4, "A", "c1", ["rsi"]),
+        _row("a_short", {"beats_put_stress": False}, 1.6, "A", "c1", ["rsi"], days=50),   # duplicate design
+        _row("b", {"regimes_ok": False}, 2.0, "B", "c2"),                                   # robustness gate
+        _row("c", {"beats_put_stress": False, "beats_spy_sortino": False}, 1.5, "C", "c3"),  # two gates
+        _row("d", {"beats_spy_sortino": False}, 1.0, "D", "c4", ["sizing"]),               # rejected layer
+        _row("e", {}, 0.9, "E", "c5"),
+    ]
+    w = select(rows, {"rsi": True, "sizing": False}, diversifiers=[{"name": "call", "run_id": "x", "skill_claim": True}])
+    assert [r["name"] for r in w["strategies"]] == ["a", "e"]
+    assert w["why"]["a_short"].startswith("out: duplicate") and "robustness" in w["why"]["b"]
+    assert "2 gates" in w["why"]["c"] and "layer" in w["why"]["d"]
+    assert [r["name"] for r in w["diversifiers"]] == ["call"]
+
+
+def test_status_levels():
+    f = {"days": 100, "sortino": 0.5, "max_drawdown": -0.05}
+    assert status(f, -0.10)[0] == "ok"
+    assert status({**f, "max_drawdown": -0.14}, -0.20)[0] == "watch"
+    assert status({**f, "max_drawdown": -0.14}, -0.10)[0] == "breach"
+    assert status({**f, "max_drawdown": -0.30}, None)[0] == "breach"
+    assert status({**f, "sortino": -0.2}, -0.10)[0] == "watch"
