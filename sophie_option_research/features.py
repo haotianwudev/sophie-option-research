@@ -61,6 +61,22 @@ COLUMNS = {
     "days_to_cpi": "business days to the next CPI release (0 = today)",
     "days_to_nfp": "business days to the next jobs report (0 = today)",
     "event_within_5d": "1 when an FOMC, CPI or jobs release falls in the next 5 business days (today included)",
+    # smoothed RSI (study line L10): the oscillator's turn and slope, not its level
+    "rsi6_s": "RSI(6) smoothed: EMA of rsi6, span 3", "rsi12_s": "RSI(12) smoothed: EMA of rsi12, span 3",
+    "rsi6_s_slope": "rsi6_s change over 2 days", "rsi12_s_slope": "rsi12_s change over 2 days",
+    "rsi6_s_turn_up_from_30": "1 when rsi6_s was below 30 in the last 5 days and is rising today",
+    "rsi12_s_turn_up_from_30": "1 when rsi12_s was below 30 in the last 5 days and is rising today",
+    "rsi6_s_turn_down_from_70": "1 when rsi6_s was above 70 in the last 5 days and is falling today",
+    "rsi12_s_turn_down_from_70": "1 when rsi12_s was above 70 in the last 5 days and is falling today",
+    "rsi_fast_slow": "rsi6_s - rsi12_s (above 0: the fast oscillator leads up)",
+    # mean reversion at the bottom (plan point 5b)
+    "long_trend_up": "1 when the 200-day SMA is above its value 252 days earlier (no bear-market leg)",
+    "bottom_turn": "1 when SPX is at least 7% below its 52-week high and rsi6_s turns up from below 30",
+    "bottom_turn_5d": "1 when bottom_turn fired on any of the last 5 sessions (a weekly entry can see it)",
+    "vix_tercile": "VIX tercile 1-3 against its expanding history before that day",
+    "vix_off_high_10d": "VIX / its 10-day high - 1",
+    "spike_broken": "1 when VIX is in its top expanding tercile and at least 15% off its 10-day high",
+    "regime_vix_curve": "coarse regime 0-5 = 2 x (vix_tercile - 1) + curve_inverted (regime study s14)",
     # regime labels
     "vix_quintile": "VIX quintile 1-5 against the expanding history before that day (Malkiel's no-look-ahead rule)",
     "era": "structural era: 0 to 2018-01, 1 to 2020-02 (after Volmageddon), 2 to 2022-04, 3 from 2022-05 (daily expiries)",
@@ -130,6 +146,17 @@ def har_forecast(daily_var, target_var=None, horizon: int = 21, refit: int = 21,
         if beta is not None and x.iloc[i].notna().all():
             out[i] = max(beta[0] + beta[1:] @ x.iloc[i].to_numpy(), 1e-10)
     return pd.Series(out, index=getattr(daily_var, "index", None))
+
+
+def expanding_tercile(series, min_obs: int = 252):
+    """1-3: which tercile of the series' own history before that day the value falls in (NaN before min_obs)."""
+    import numpy as np
+    import pandas as pd
+
+    s = pd.Series(series, dtype=float)
+    qs = [s.expanding(min_obs).quantile(p).shift(1) for p in (1 / 3, 2 / 3)]
+    out = 1 + sum((s > q).astype(float) for q in qs)
+    return out.where(qs[0].notna(), np.nan)
 
 
 def expanding_quintile(series, min_obs: int = 252):
@@ -235,12 +262,29 @@ def build_features(market, atm_iv=None):
     out["vix_ewma95"] = vix.ewm(alpha=0.05, adjust=False).mean()
     out["vix_below_ewma"] = (vix < out["vix_ewma95"]).astype(int)
     out["vix_quintile"] = expanding_quintile(vix)
+    for n in (6, 12):
+        sm = out[f"rsi{n}"].ewm(span=3, adjust=False).mean()
+        out[f"rsi{n}_s"] = sm
+        out[f"rsi{n}_s_slope"] = sm.diff(2)
+        up, down = sm.diff() > 0, sm.diff() < 0
+        out[f"rsi{n}_s_turn_up_from_30"] = ((sm.rolling(5, min_periods=1).min() < 30) & up).astype(int)
+        out[f"rsi{n}_s_turn_down_from_70"] = ((sm.rolling(5, min_periods=1).max() > 70) & down).astype(int)
+    out["rsi_fast_slow"] = out["rsi6_s"] - out["rsi12_s"]
+    sma200 = close.rolling(200).mean()
+    out["long_trend_up"] = (sma200 > sma200.shift(252)).astype(int)
+    out["bottom_turn"] = ((out["dist_from_high_52w"] <= -0.07) & (out["rsi6_s_turn_up_from_30"] == 1)).astype(int)
+    out["bottom_turn_5d"] = out["bottom_turn"].rolling(5, min_periods=1).max().astype(int)
+    out["vix_tercile"] = expanding_tercile(vix)
+    out["vix_off_high_10d"] = vix / vix.rolling(10).max() - 1
+    out["spike_broken"] = ((out["vix_tercile"] == 3) & (out["vix_off_high_10d"] <= -0.15)).astype(int)
     era = pd.Series(0, index=out.index)
     for start, code in ERAS:
         era[out["date"] >= pd.Timestamp(start)] = code
     out["era"] = era
     out["vix_ratio_max_10d"] = (vix / df["vix3m"].astype(float)).rolling(10, min_periods=1).max() \
         if "vix3m" in df.columns else np.nan
+    out["regime_vix_curve"] = (2 * (out["vix_tercile"] - 1) + out["curve_inverted"]).where(
+        out["vix_tercile"].notna() & out["curve_inverted"].notna())
     try:
         cal = event_calendar()
         for ev in ("fomc", "cpi", "nfp"):

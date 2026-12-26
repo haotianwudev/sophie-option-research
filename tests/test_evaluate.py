@@ -176,3 +176,23 @@ def test_gate_set_2026_12_26b_spy_plus_and_dsr_080(home):
     e = evaluate(home, run(home, target_delta=0.3, entry_frequency="W-MON")["run_id"])
     assert "spy_plus_beats_spy" in e["gates"] and "beats_spy_stress" not in e["gates"]
     assert "beats_spy_stress_info" in e and e["gate_set"] == "2026-12-26c" and e["provisional"] == e["passed"]
+
+
+def test_ml_walk_forward_uses_only_past_campaigns():
+    import numpy as np
+    import pandas as pd
+
+    from sophie_option_research.mlfilter import walk_forward
+
+    rng = np.random.default_rng(0)
+    days = pd.bdate_range("2010-01-04", "2016-12-30")
+    feats = pd.DataFrame({"date": days, "vix": rng.normal(18, 5, len(days)), "z": rng.normal(0, 1, len(days))})
+    entries = days[::5]
+    camps = pd.DataFrame({"entry_date": entries, "exit_date": entries + pd.Timedelta(days=14)})
+    x = feats.set_index("date").loc[entries, "vix"].to_numpy()
+    camps["bad"] = (x > 24).astype(int)
+    preds, log = walk_forward(feats, camps, inputs=["vix", "z"], first_year=2013, skip_rate=0.35, min_train=50)
+    assert log and log[0]["year"] == 2013 and preds["date"].min() >= pd.Timestamp("2013-01-01")
+    for row in log:  # every training campaign closed before its refit date minus the embargo
+        assert row["n_train"] <= sum(camps["exit_date"] < pd.Timestamp(year=row["year"], month=1, day=1))
+    assert 0.2 < preds["skip"].mean() < 0.5

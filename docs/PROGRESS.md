@@ -2,6 +2,18 @@
 
 Newest first. Each entry: what changed, how it was verified, what is next.
 
+## 2026-12-26 — 0.13.0: smoothed RSI, bottom-turn and regime features; the walk-forward ML skip filter
+
+- **Features** (`spx_features`, every earlier column unchanged): `rsi6_s` / `rsi12_s` (EMA span 3) with slopes,
+  turn-up-from-30 / turn-down-from-70 flags, `rsi_fast_slow`; `long_trend_up`, `bottom_turn` (>= 7% off the 52-week
+  high and rsi6_s turning up from < 30; fired 2020-03-24) and `bottom_turn_5d`; `vix_tercile`, `vix_off_high_10d`,
+  `spike_broken`; `regime_vix_curve` (0-5).
+- **`mlfilter.py`**: logistic regression and a depth-2 gradient-boosted tree predict a parent's bad week (loss >
+  credit), refitted each January on campaigns closed before it (5-day embargo), written as dated columns
+  `ml_p_` / `ml_skip_` (matched 35% skip rate) / `ml_good_` into the dataset `spx_features_ml`; `calibration()`
+  reports out-of-sample reliability; `add_random_skips()` adds the tournament's random-skip controls.
+- Verified: 63 tests pass (new: walk-forward uses only past campaigns).
+
 ## 2026-12-26 — 0.12.0: gate set 2026-12-26c (the user's decision: DSR gate 0.5)
 
 - `DSR_GATE` 0.80 -> 0.5; the book-level SPY test unchanged; recorded in `GATE_DECISIONS` (dated, after seeing the
