@@ -388,7 +388,7 @@ def evaluate(home, run_id: str, n_trials: int = 1, baseline_run: str | None = No
 LAYER_PARAMS = ("wing_delta", "wing_width", "entry_filter", "kill_if", "kill_close", "take_profit", "stop_multiple",
                 "buyback_price", "buyback_price_per_day", "buyback_cap", "close_below_delta", "close_above_delta",
                 "defensive_delta", "offensive_delta", "time_roll_dte", "roll_if", "roll_delta", "roll_dte",
-                "pause_after_month_loss", "max_open", "stress_if")
+                "pause_after_month_loss", "max_open", "stress_if", "wing_if")
 STRESS_IF = "vix > 30"
 
 

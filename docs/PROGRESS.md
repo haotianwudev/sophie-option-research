@@ -2,6 +2,20 @@
 
 Newest first. Each entry: what changed, how it was verified, what is next.
 
+## 2026-12-26 — 0.10.0: conditional tail hedges (options_roll/9) and the event calendar
+
+- **`wing_if`** (options_roll/9): an expression over features; with `wing_delta` / `wing_width` the wing is bought only
+  on entry days where it is true (kept through that campaign's rolls), other campaigns are sold naked. A layer param
+  (the baseline twin drops it). Results without it are unchanged. For study s07 (conditional tail hedges).
+- **Event calendar** (`events_us.csv` in the package, `features.event_calendar()`, `days_to_event()`): 135 scheduled
+  FOMC statements 2010-2026 (Fed calendar pages; unscheduled ones such as the March 2020 cuts left out, a filter cannot
+  know them in advance), 203 CPI and 203 jobs-report dates (FRED releases 10 and 50, the first in each month). New
+  feature columns `days_to_fomc`, `days_to_cpi`, `days_to_nfp` (business days, 0 = today) and `event_within_5d`.
+  `spx_features` rebuilt: every earlier column identical on every earlier row.
+- Checked: the HAR forecast's "1.25 points high" is a convexity artefact of comparing square-rooted forecasts with
+  realised vol; on the variance scale VIX prices it is unbiased (-0.27 points). No change.
+- Verified: 61 tests pass (new: wing_if on true days only; the event calendar).
+
 ## 2026-12-26 — 0.9.1: the deflated Sharpe measures trial dispersion within families
 
 - `evaluate.trial_family(spec)` (short_put, put_spread, short_call, call_spread) and `trial_stats(home, program)`, used

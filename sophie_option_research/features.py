@@ -56,11 +56,46 @@ COLUMNS = {
     "jump_day": "1 when SPX fell more than 4% today", "vol_jump_day": "1 when VIX rose more than 4 points today",
     "days_since_shock": "trading days since the last jump_day or vol_jump_day (999 before any)",
     "vix_ewma95": "EWMA of VIX, decay 0.95 (Sinclair 2013)", "vix_below_ewma": "1 when VIX < vix_ewma95",
+    # scheduled US macro events (events_us.csv: FOMC statements, CPI, the jobs report; dates known in advance)
+    "days_to_fomc": "business days from this close to the next scheduled FOMC statement (0 = today)",
+    "days_to_cpi": "business days to the next CPI release (0 = today)",
+    "days_to_nfp": "business days to the next jobs report (0 = today)",
+    "event_within_5d": "1 when an FOMC, CPI or jobs release falls in the next 5 business days (today included)",
     # regime labels
     "vix_quintile": "VIX quintile 1-5 against the expanding history before that day (Malkiel's no-look-ahead rule)",
     "era": "structural era: 0 to 2018-01, 1 to 2020-02 (after Volmageddon), 2 to 2022-04, 3 from 2022-05 (daily expiries)",
 }
 ERAS = (("2018-02-01", 1), ("2020-03-01", 2), ("2022-05-01", 3))
+
+EVENTS_FILE = "events_us.csv"
+
+
+def event_calendar():
+    """date, event (fomc / cpi / nfp): the scheduled US macro releases shipped with the plugin. FOMC dates are the
+    Fed's scheduled statements (unscheduled ones, e.g. the March 2020 cuts, left out: a filter cannot know them in
+    advance); CPI and jobs dates are FRED's release dates (releases 10 and 50), the first in each month."""
+    from importlib.resources import files
+
+    import pandas as pd
+
+    df = pd.read_csv(files("sophie_option_research").joinpath(EVENTS_FILE).open(encoding="utf-8"))
+    df["date"] = pd.to_datetime(df["date"]).astype("datetime64[ns]")
+    return df
+
+
+def days_to_event(dates, event_dates):
+    """Business days from each date to the next event on or after it (NaN past the calendar's last event)."""
+    import numpy as np
+    import pandas as pd
+
+    d = pd.to_datetime(pd.Series(dates)).to_numpy().astype("datetime64[D]")
+    ev = np.sort(pd.to_datetime(pd.Series(event_dates)).to_numpy().astype("datetime64[D]"))
+    i = np.searchsorted(ev, d, side="left")
+    out = np.full(len(d), np.nan)
+    ok = i < len(ev)
+    out[ok] = np.busday_count(d[ok], ev[i[ok]])
+    return out
+
 
 # model inputs for meta-labeling: no keys, no raw price levels
 ML_FEATURES = ["vix", "vix_rank", "vix_chg_5d", "rsi14", "realized_vol_20d", "vol_risk_premium", "vrp_z",
@@ -206,6 +241,15 @@ def build_features(market, atm_iv=None):
     out["era"] = era
     out["vix_ratio_max_10d"] = (vix / df["vix3m"].astype(float)).rolling(10, min_periods=1).max() \
         if "vix3m" in df.columns else np.nan
+    try:
+        cal = event_calendar()
+        for ev in ("fomc", "cpi", "nfp"):
+            out[f"days_to_{ev}"] = days_to_event(out["date"], cal.loc[cal["event"] == ev, "date"])
+        near = out[["days_to_fomc", "days_to_cpi", "days_to_nfp"]].min(axis=1)
+        out["event_within_5d"] = (near <= 4).astype(float).where(near.notna())
+    except (FileNotFoundError, KeyError):
+        for col in ("days_to_fomc", "days_to_cpi", "days_to_nfp", "event_within_5d"):
+            out[col] = np.nan
     if atm_iv is not None and len(atm_iv):
         iv = atm_iv[["date", "atm_iv"]].copy()
         iv["date"] = pd.to_datetime(iv["date"]).astype("datetime64[ns]")

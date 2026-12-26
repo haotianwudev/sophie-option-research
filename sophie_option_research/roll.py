@@ -79,6 +79,8 @@ side), `quantity` 1, `size_round` "none", `capital` 100000, `root`. `entry_filte
   Rules (rolls, closes) read the short leg's delta; fills, marks and expiry use both legs (a wing with no bid is marked
   at 0); the Reg T margin of a spread is its width; fees are charged per leg. Entries with no quoted wing or a net
   credit under `min_bid` are skipped (`no_wing`, `no_credit`). Campaign rows carry `entry_wing_strike` and `width`.
+  `wing_if` (options_roll/9; an expression over `features`, e.g. `"vix < 20"`): a conditional tail hedge: the wing is
+  bought only on entry days where it is true (and kept through that campaign's rolls); other campaigns are naked.
 - **costs** (options_roll/5): `commission` and `fees` (exchange + regulatory), each per contract per side (SPX:
   about 0.65 + 0.66); `stress_if`, an expression over `features` (e.g. `"vix > 30"`): fills on those days pay
   `stress_fill_ratio` (default 1.0, the whole half-spread) instead of `fill_ratio`. Judge results at `fill_ratio`
@@ -119,7 +121,7 @@ DEFAULTS = {"target_delta": 0.30, "entry_dte": 45, "dte_tolerance": 12, "exit_dt
             "stress_fill_ratio": 1.0, "wing_delta": None, "wing_width": None, "take_profit": None, "stop_multiple": None,
             "buyback_price": None, "buyback_price_per_day": None, "buyback_cap": None, "roll_delta": None,
             "roll_dte": None, "kill_if": None, "kill_close": False, "pause_after_month_loss": None,
-            "stress_budget": None}
+            "stress_budget": None, "wing_if": None}
 EXTRA = {"root", "entry_filter", "features", "interest_data"}
 INTEREST = ("tbill",)
 MARK_COLUMNS = ["campaign_id", "leg", "date", "expiration", "strike", "mark", "abs_delta", "iv", "spot", "contracts",
@@ -290,7 +292,7 @@ def _mark(row, prev: float) -> tuple[float, str]:
 
 def simulate(puts, cfg: RollConfig, entry_dates, trading_dates, spot_by_date, sizes=None, caps=None, roll_ok=None,
              capital: float | None = None, skips: dict | None = None, marks: dict | None = None, stress=None,
-             mark_rows: list | None = None, kill=None):
+             mark_rows: list | None = None, kill=None, wing_ok=None):
     """(legs, campaigns, values). values: rows (campaign_id, date, value), the campaign's value at that close
     after the day's events: realised P&L so far plus the open leg's mark (premium received minus today's mid).
     sizes / caps: {entry date: size multiplier / max open campaigns} from the `size` / `max_open` expressions
@@ -308,6 +310,7 @@ def simulate(puts, cfg: RollConfig, entry_dates, trading_dates, spot_by_date, si
     `buyback_price_per_day` x trading days left (capped at `buyback_cap`), both only with more than `close_min_dte` DTE.
     `roll_delta` / `roll_dte`: what a roll re-sells (default: target_delta / entry_dte). `pause_after_month_loss`: no new
     campaign for the rest of a month once the account is down that share of `capital` since the month began.
+    wing_ok: {date: bool} from `wing_if` (None: always, when a wing is set): campaigns entered on a false day are naked.
     skips (a dict, filled in): how many entries each rule skipped. Campaigns are simulated in entry order, so everything a later entry looks at (rolls, open legs, values) is
     already known and lies on or before its date."""
     side = cfg.option_type
@@ -404,7 +407,8 @@ def simulate(puts, cfg: RollConfig, entry_dates, trading_dates, spot_by_date, si
             skip("nothing_to_sell")
             continue
         wrow = None
-        if wing_on:
+        use_wing = wing_on and (wing_ok is None or bool(wing_ok.get(entry, False)))
+        if use_wing:
             wrow = find_wing(entry, pick.name[0], pick.name[1])
             if wrow is None:
                 skip("no_wing")
@@ -431,7 +435,7 @@ def simulate(puts, cfg: RollConfig, entry_dates, trading_dates, spot_by_date, si
             skip("size")
             continue
         q = n * MULTIPLIER
-        fee = (cfg.commission + cfg.fees) * n * (2 if wing_on else 1)
+        fee = (cfg.commission + cfg.fees) * n * (2 if use_wing else 1)
         margin = None
         if cfg.max_margin:
             spot = float(spot_by_date.get(entry, pick.get("underlying_price", pick.name[1])))
@@ -553,7 +557,7 @@ def simulate(puts, cfg: RollConfig, entry_dates, trading_dates, spot_by_date, si
                     nxt = _pick(day, roll_cfg, date, strike)
                 nxt = nxt if nxt is not None else _pick(day, roll_cfg, date)
             nw = None
-            if nxt is not None and wing_on:
+            if nxt is not None and use_wing:
                 nw = find_wing(date, nxt.name[0], nxt.name[1])
                 nxt = nxt if nw is not None else None
             if nxt is None:  # an exit, or nothing to roll into: the campaign ends today
@@ -677,7 +681,7 @@ class RollEngine(Engine):
     summary = "short-put or short-call campaigns with defensive / offensive / time rolls, marked to market daily (option research plugin)"
 
     def version(self) -> str:
-        return "options_roll/8"  # 8: stress_budget sizing (off by default); 7: price exits, roll targets, kill_if, month-loss pause (all off by default); 6: credit spreads (wing_delta / wing_width); single-leg results unchanged; 5: saved daily marks (marks.parquet), fees, interest on the account, stressed fills (all off by default); 2: size and expression max_open; 3: calls, roll_if, roll_cooldown_days, max_margin (put results unchanged); 4: no-bid legs marked at the ask, crossed quotes carry the last mark
+        return "options_roll/9"  # 9: wing_if conditional wings (off by default); 8: stress_budget sizing (off by default); 7: price exits, roll targets, kill_if, month-loss pause (all off by default); 6: credit spreads (wing_delta / wing_width); single-leg results unchanged; 5: saved daily marks (marks.parquet), fees, interest on the account, stressed fills (all off by default); 2: size and expression max_open; 3: calls, roll_if, roll_cooldown_days, max_margin (put results unchanged); 4: no-bid legs marked at the ask, crossed quotes carry the last mark
 
     def guide(self) -> str:
         return GUIDE
@@ -765,7 +769,9 @@ class RollEngine(Engine):
         rd = p.get("roll_delta")
         if rd is not None and not (isinstance(rd, (int, float)) and 0 < rd < 1):
             errors.append("roll_delta is the |delta| a roll re-sells, between 0 and 1")
-        for k in ("size", "max_open", "roll_if", "stress_if", "kill_if"):
+        if p.get("wing_if") is not None and (wd is None and ww is None or not isinstance(p["wing_if"], str)):
+            errors.append('wing_if is an expression over features (e.g. "vix < 20") and needs wing_delta or wing_width')
+        for k in ("size", "max_open", "roll_if", "stress_if", "kill_if", "wing_if"):
             expr = p.get(k)
             if not isinstance(expr, str):
                 continue
@@ -842,9 +848,13 @@ class RollEngine(Engine):
         if isinstance(p.get("kill_if"), str):
             kill = {d: v > 0 for d, v in feature_values(self.home, p["features"], p["kill_if"], spec.start,
                                                        load_end).items()}
+        wing_ok = None
+        if isinstance(p.get("wing_if"), str):  # read on entry days only
+            wing_ok = {d: v > 0 for d, v in feature_values(self.home, p["features"], p["wing_if"], spec.start,
+                                                          spec.end).items()}
         skips, marks, mark_rows = {}, {}, []
         legs, camps, values = simulate(puts, cfg, entries, trading, spot, sizes, caps, roll_ok, float(p["capital"]), skips,
-                                       marks, stress, mark_rows, kill)
+                                       marks, stress, mark_rows, kill, wing_ok)
         mark_frame = pd.DataFrame(mark_rows, columns=MARK_COLUMNS)
         skipped = len(entries) - len(camps)
         one, eq_at = skips.pop("margin_one_contract", None), skips.pop("margin_equity", None)

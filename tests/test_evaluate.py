@@ -130,3 +130,30 @@ def test_trial_family_groups_by_side_and_wing():
     assert trial_family({"params": {"option_type": "call", "wing_delta": 0.05}}) == "call_spread"
     assert trial_family({"params": {"option_type": "put", "wing_width": 50}}) == "put_spread"
     assert trial_family({}) == "short_put"
+
+
+def test_event_calendar_and_days_to_event():
+    import pandas as pd
+
+    from sophie_option_research.features import days_to_event, event_calendar
+
+    cal = event_calendar()
+    assert set(cal["event"]) == {"fomc", "cpi", "nfp"}
+    fomc = cal.loc[cal["event"] == "fomc", "date"]
+    assert pd.Timestamp("2020-03-15") not in set(fomc) and pd.Timestamp("2022-06-15") in set(fomc)
+    assert (fomc.dt.year == 2015).sum() == 8
+    d = days_to_event(["2022-06-13", "2022-06-15", "2022-06-16"], fomc)
+    assert list(d[:2]) == [2, 0] and d[2] > 20
+
+
+def test_wing_if_buys_the_wing_only_on_true_days(home):
+    from sophie_code.quant.store import RunStore
+
+    def wings(**kw):
+        r = run(home, target_delta=0.3, wing_width=100, entry_frequency="W-MON", features="spx_features", **kw)
+        camps = RunStore(home).trades(r["run_id"])
+        return camps["entry_wing_strike"].notna()
+
+    always, never, some = wings(), wings(wing_if="vix < 0"), wings(wing_if="vix < 20")
+    assert always.all() and not never.any()
+    assert some.any() and not some.all()
