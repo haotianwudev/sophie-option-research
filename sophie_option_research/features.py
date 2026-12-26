@@ -13,6 +13,7 @@ TRADING_DAYS = 252
 # what each column means, for the guide and the status tool (and kept stable: entry filters name them)
 COLUMNS = {
     "spx_close": "SPX close",
+    "spx_tr": "S&P 500 total return index close (^SP500TR, dividends reinvested): the SPY benchmark",
     "vix": "VIX close",
     "vix_rank": "VIX percentile in its trailing 252 days (0-1)",
     "vix_chg_5d": "VIX 5-day change (fraction)",
@@ -70,6 +71,7 @@ COLUMNS = {
     "rsi12_s_turn_down_from_70": "1 when rsi12_s was above 70 in the last 5 days and is falling today",
     "rsi_fast_slow": "rsi6_s - rsi12_s (above 0: the fast oscillator leads up)",
     # mean reversion at the bottom (plan point 5b)
+    "spx_above_ema20": "1 when SPX closes above its 20-day EMA (the plain momentum control for the RSI-slope filter)",
     "long_trend_up": "1 when the 200-day SMA is above its value 252 days earlier (no bear-market leg)",
     "bottom_turn": "1 when SPX is at least 7% below its 52-week high and rsi6_s turns up from below 30",
     "bottom_turn_5d": "1 when bottom_turn fired on any of the last 5 sessions (a weekly entry can see it)",
@@ -226,6 +228,7 @@ def build_features(market, atm_iv=None):
         out[f"rsi{n}_max_10d"] = r.rolling(10).max()
         out[f"rsi{n}_min_5d"] = r.rolling(5).min()
         out[f"rsi{n}_min_10d"] = r.rolling(10).min()
+    out["spx_tr"] = df["spx_tr"].astype(float) if "spx_tr" in df.columns else np.nan
     out["term_slope"] = (df["vix3m"].astype(float) - vix) if "vix3m" in df.columns else np.nan
     for col in ("vix9d", "vix6m", "vvix", "skew_index", "vix1d", "cor3m"):
         out[col] = df[col].astype(float) if col in df.columns else np.nan
@@ -270,6 +273,7 @@ def build_features(market, atm_iv=None):
         out[f"rsi{n}_s_turn_up_from_30"] = ((sm.rolling(5, min_periods=1).min() < 30) & up).astype(int)
         out[f"rsi{n}_s_turn_down_from_70"] = ((sm.rolling(5, min_periods=1).max() > 70) & down).astype(int)
     out["rsi_fast_slow"] = out["rsi6_s"] - out["rsi12_s"]
+    out["spx_above_ema20"] = (close > close.ewm(span=20, adjust=False).mean()).astype(int)
     sma200 = close.rolling(200).mean()
     out["long_trend_up"] = (sma200 > sma200.shift(252)).astype(int)
     out["bottom_turn"] = ((out["dist_from_high_52w"] <= -0.07) & (out["rsi6_s_turn_up_from_30"] == 1)).astype(int)

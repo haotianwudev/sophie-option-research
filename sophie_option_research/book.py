@@ -40,7 +40,7 @@ def member(home, run_id: str) -> dict:
     cap = peak / BENCH_STRESS
     eq = store.equity(run["run_id"]).sort_index()
     eq.index = pd.to_datetime(eq.index)
-    return {"run_id": run["run_id"], "kind": kind, "x": eq.diff().dropna() / cap,
+    return {"run_id": run["run_id"], "kind": kind, "x": eq.diff().fillna(eq.iloc[0] - float(run["spec"].get("params", {}).get("capital", eq.iloc[0]))) / cap,
             "stress": daily_scenario_stress(marks, kind) / cap}
 
 

@@ -2,6 +2,15 @@
 
 Newest first. Each entry: what changed, how it was verified, what is next.
 
+## 2026-12-26 — 0.15.0: SPY with dividends; momentum control feature
+
+- **Bug fix:** the SPY benchmark (`evaluate`, `spy_excess`, the SPY-plus test) used the S&P price index, 2.07% a year
+  below total return over 2010-2026. Now `spx_tr` (^SP500TR, a new Yahoo cache and `spx_features` column);
+  evaluations record `spy_series`. Stored results re-scored: candidate 1 (0.40-delta 14-DTE put spread + 0.03 wing)
+  now fails beats_spy_sortino (0.96 vs 1.08); the RSI-slope variants and the books still pass.
+- `spx_above_ema20` (momentum control for s16). `book.member` counts day 0 like `evaluate`.
+- SOPHIE's venv had a stale git install (0.9.0); now `uv pip install -e` of this repo. 64 tests pass.
+
 ## 2026-12-26 — 0.14.0: the regime study (`book.regime_book`)
 
 - `regime_book(home, members, rule, regime_col)`: walk-forward per-regime allocation over library members' stored daily

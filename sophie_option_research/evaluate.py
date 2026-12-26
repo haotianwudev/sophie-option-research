@@ -91,12 +91,14 @@ def spy_mix(x, spy_x, share: float = SPY_MIX_SHARE) -> dict:
 
 
 def spy_excess(home, index):
-    """SPY's (SPX close, as in `evaluate`) daily return over T-bills on `index`, a fully collateralised position."""
+    """SPY's daily return over T-bills on `index` (the S&P 500 total return index, as in `evaluate`; the price index
+    for features built before it), a fully collateralised position."""
     import pandas as pd
     from sophie_code.quant import datasets
 
     f = datasets.load(datasets.get(home, "spx_features"), home=home)
-    s = f.set_index(pd.to_datetime(f["date"]))["spx_close"].reindex(pd.DatetimeIndex(index)).ffill().dropna()
+    col = "spx_tr" if "spx_tr" in f and f["spx_tr"].notna().any() else "spx_close"
+    s = f.set_index(pd.to_datetime(f["date"]))[col].reindex(pd.DatetimeIndex(index)).ffill().dropna()
     r = s.pct_change().dropna()
     return r - _tbill_daily(home, r.index).reindex(r.index).fillna(0.0)
 
@@ -323,7 +325,10 @@ def evaluate(home, run_id: str, n_trials: int = 1, baseline_run: str | None = No
     feats = datasets.load(datasets.get(home, "spx_features"), home=home)
     feats["date"] = pd.to_datetime(feats["date"])
     fi = feats.set_index("date")
-    spy = fi["spx_close"].reindex(eq.index).ffill()
+    # SPY = the total return index (dividends, ~2% a year since 2010); the price index only for features built before it
+    spy_col = "spx_tr" if "spx_tr" in fi and fi["spx_tr"].notna().any() else "spx_close"
+    out["spy_series"] = "total return" if spy_col == "spx_tr" else "price only"
+    spy = fi[spy_col].reindex(eq.index).ffill()
     put = None
     try:
         b = datasets.load(datasets.get(home, "cboe_put"), home=home)

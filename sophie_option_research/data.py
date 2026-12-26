@@ -22,7 +22,7 @@ from pathlib import Path
 
 CHAIN = "spx_chain"
 FEATURES, PUT, BXM, TBILL = "spx_features", "cboe_put", "bxm", "tbill_3m"
-YAHOO = {"spx": "^GSPC", "vix": "^VIX", "vix3m": "^VIX3M"}
+YAHOO = {"spx": "^GSPC", "vix": "^VIX", "vix3m": "^VIX3M", "spx_tr": "^SP500TR"}  # spx_tr: dividends reinvested
 CBOE = {PUT: "PUT", BXM: "BXM"}
 # Cboe volatility indices joined into spx_features (column: symbol); each starts when Cboe's history does
 VOL_INDICES = {"vix9d": "VIX9D", "vix6m": "VIX6M", "vvix": "VVIX", "skew_index": "SKEW", "vix1d": "VIX1D", "cor3m": "COR3M"}
@@ -219,6 +219,7 @@ def refresh(home, log=lambda *_: None) -> dict:
 
     m = market["spx"].merge(market["vix"].rename(columns={"close": "vix"}), on="date", how="inner")
     m = m.merge(market["vix3m"].rename(columns={"close": "vix3m"}), on="date", how="left")
+    m = m.merge(market["spx_tr"].rename(columns={"close": "spx_tr"}), on="date", how="left")
     for name, sym in VOL_INDICES.items():  # optional: a missing one leaves its column empty
         cached = root / "market" / f"{name}.parquet"
         try:
