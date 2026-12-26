@@ -2,6 +2,27 @@
 
 Newest first. Each entry: what changed, how it was verified, what is next.
 
+## 2026-12-26 — 0.5.0: new spx_features columns (plan release 5)
+
+- **Data (`data.refresh`):** six Cboe indices (`VOL_INDICES`: VIX9D from 2011, VIX6M 2008, VVIX 2006, SKEW 1990, VIX1D
+  2022-05, COR3M 2006; `cboe_history` reads CLOSE when the file has no column named after the symbol), SPX OHLC
+  (`yahoo_ohlc`, `market/spx_ohlc.parquet`), and `tbill_3m` from FRED DTB3 or, when FRED does not answer (it timed out on
+  2026-12-26), Yahoo ^IRX. Each source is optional: a failure keeps the cache and says so in the notes.
+- **Features (`features.py`, `COLUMNS`):** the six indices, `vix9d_ratio`, `vix_vix3m`, `curve_inverted`;
+  `parkinson_21d`, `garman_klass_21d`; `rv_har_21d` (`har_forecast`: HAR on range-variance regressors with a
+  close-to-close target, OLS refitted every 21 days on rows whose target was known, from 500 rows), `vrp_har`,
+  `vrp_har_z`; triggers `ret_1d`, `vix_jump_1d`, `vix_above_bb20`, `vix_pct_600`, `vix_pct_600_turned`, `jump_day`
+  (SPX < -4%), `vol_jump_day` (VIX > +4), `days_since_shock`, `vix_ewma95`, `vix_below_ewma`; regimes `vix_quintile`
+  (expanding, prior history only) and `era` (0 / 1 from 2018-02 / 2 from 2020-03 / 3 from 2022-05).
+- **Real data (2026-12-26):** 7,038 rows to 2026-12-24; `rv_har_21d` from 2001-03. Against the next 21 days'
+  close-to-close vol (2001-2026) the HAR forecast correlates 0.688 vs 0.654 for trailing 20-day vol; it is unbiased in
+  variance and about 1.25 vol points high in vol terms (mean 17.26 vs 16.01: a square root of the mean is above the mean
+  of the square roots), so gate on `vrp_har` relative to its history (`vrp_har_z`) rather than on a 0 line alone.
+  `vrp_har` > 0 on 70% of days, mean 2.36 points.
+- **Not in this release:** the event calendar (FOMC / CPI / NFP) and `spx_surface`; both come before their study lines.
+- **Verified:** 43 tests (2 new: HAR uses only past data and tracks a moving volatility; triggers and regimes on a
+  constructed shock). The refresh test stubs every source.
+
 ## 2026-12-26 — 0.4.0: put and call credit spreads in options_roll (options_roll/6; plan release 4)
 
 - **`wing_delta` / `wing_width`:** every leg of a campaign becomes a vertical on the same expiration: the short at

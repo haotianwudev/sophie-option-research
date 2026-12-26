@@ -423,3 +423,42 @@ def test_spread_params_are_checked(home):
                      ({"wing_width": -5}, "wing_width is the distance")):
         with pytest.raises(runner.RunError, match=msg):
             run(home, **bad)
+
+
+# ---- release 5: features ----------------------------------------------------------------------
+
+def test_har_forecast_uses_only_past_data_and_tracks_volatility():
+    import numpy as np
+
+    from sophie_option_research.features import har_forecast
+
+    rng = np.random.default_rng(1)
+    n = 1400
+    vol = 0.01 * (1 + 0.8 * np.sin(np.arange(n) / 90.0) ** 2)  # slowly moving volatility
+    var = pd.Series((vol * rng.standard_normal(n)) ** 2)
+    full = har_forecast(var)
+    cut = har_forecast(var.iloc[:900])
+    pd.testing.assert_series_equal(full.iloc[:900], cut, check_names=False)  # later data never changes the past
+    assert full.iloc[:520].isna().all() and full.iloc[-200:].notna().all()
+    later = full.iloc[600:].to_numpy()
+    truth = pd.Series(vol ** 2)[::-1].rolling(21).mean()[::-1].shift(-1).iloc[600:].to_numpy()
+    ok = ~np.isnan(truth)
+    assert np.corrcoef(later[ok], truth[ok])[0, 1] > 0.6
+
+
+def test_trigger_and_regime_features():
+    days = pd.bdate_range("2015-01-02", periods=900)
+    close = [2000 * (1 + 0.0003 * i) for i in range(900)]
+    vix = [15.0] * 900
+    close[700] = close[699] * 0.95   # a -5% day
+    vix[700:705] = [30, 28, 25, 22, 20]
+    m = pd.DataFrame({"date": days, "close": close, "vix": vix, "vix3m": 18.0,
+                      "high": [c * 1.01 for c in close], "low": [c * 0.99 for c in close], "open": close})
+    f = build_features(m)
+    assert f.loc[700, "jump_day"] == 1 and f.loc[700, "vol_jump_day"] == 1 and f.loc[703, "days_since_shock"] == 3
+    assert f.loc[700, "vix_above_bb20"] == 1 and f.loc[700, "curve_inverted"] == 1 and f.loc[699, "curve_inverted"] == 0
+    assert f.loc[701, "vix_pct_600_turned"] == 1 and f.loc[600, "vix_pct_600_turned"] == 0
+    assert f["parkinson_21d"].dropna().between(10, 20).all()     # a constant 2% range: about 15 vol points
+    assert f.loc[700, "vix_quintile"] == 5 and f.loc[100, "vix_quintile"] != f.loc[100, "vix_quintile"]  # NaN early
+    assert set(f["era"]) == {0, 1}                               # 2015 to 2018-07 crosses Feb 2018 only
+    assert f["rv_har_21d"].notna().sum() > 300 and f["vrp_har"].notna().sum() > 300

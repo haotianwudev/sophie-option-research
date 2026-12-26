@@ -24,6 +24,8 @@ CHAIN = "spx_chain"
 FEATURES, PUT, BXM, TBILL = "spx_features", "cboe_put", "bxm", "tbill_3m"
 YAHOO = {"spx": "^GSPC", "vix": "^VIX", "vix3m": "^VIX3M"}
 CBOE = {PUT: "PUT", BXM: "BXM"}
+# Cboe volatility indices joined into spx_features (column: symbol); each starts when Cboe's history does
+VOL_INDICES = {"vix9d": "VIX9D", "vix6m": "VIX6M", "vvix": "VVIX", "skew_index": "SKEW", "vix1d": "VIX1D", "cor3m": "COR3M"}
 CBOE_URL = "https://cdn.cboe.com/api/global/us_indices/daily_prices/{sym}_History.csv"
 FRED_URL = "https://fred.stlouisfed.org/graph/fredgraph.csv?id={sid}"
 START = "1999-01-01"
@@ -78,11 +80,35 @@ def cboe_history(sym: str):
                   headers={"User-Agent": "Mozilla/5.0"})
     r.raise_for_status()
     df = pd.read_csv(io.StringIO(r.text))
+    col = sym if sym in df.columns else "CLOSE"  # PUT / BXM / VVIX / SKEW name the column; the VIX family has OHLC
     out = pd.DataFrame({"date": pd.to_datetime(df["DATE"], format="%m/%d/%Y").astype("datetime64[ns]"),
-                        "close": pd.to_numeric(df[sym], errors="coerce")}).dropna()
+                        "close": pd.to_numeric(df[col], errors="coerce")}).dropna()
     if out.empty:
         raise RuntimeError(f"Cboe's {sym} history file had no rows")
     return out
+
+
+def yahoo_ohlc(ticker: str = "^GSPC", start: str = START):
+    """date, open, high, low, close for one Yahoo ticker (the range-volatility estimators need them)."""
+    import pandas as pd
+    import yfinance as yf
+
+    raw = yf.download(ticker, start=start, auto_adjust=False, progress=False)
+    if raw is None or raw.empty:
+        raise RuntimeError(f"Yahoo returned no data for {ticker}")
+    if isinstance(raw.columns, pd.MultiIndex):
+        raw.columns = raw.columns.get_level_values(0)
+    out = raw.reset_index().rename(columns=str.lower)[["date", "open", "high", "low", "close"]]
+    out["date"] = pd.to_datetime(out["date"]).dt.tz_localize(None).dt.normalize().astype("datetime64[ns]")
+    return out.dropna()
+
+
+def tbill_rates():
+    """date, rate (% a year): FRED DTB3, or Yahoo's ^IRX (13-week T-bill) when FRED does not answer."""
+    try:
+        return SOURCES["fred"]("DTB3")
+    except Exception:  # noqa: BLE001 - FRED is slow or blocked at times
+        return SOURCES["yahoo"]("^IRX").rename(columns={"close": "rate"})
 
 
 def fred_series(sid: str = "DTB3"):
@@ -90,7 +116,7 @@ def fred_series(sid: str = "DTB3"):
     import httpx
     import pandas as pd
 
-    r = httpx.get(FRED_URL.format(sid=sid), follow_redirects=True, timeout=60, headers={"User-Agent": "Mozilla/5.0"})
+    r = httpx.get(FRED_URL.format(sid=sid), follow_redirects=True, timeout=20, headers={"User-Agent": "Mozilla/5.0"})
     r.raise_for_status()
     df = pd.read_csv(io.StringIO(r.text))
     date_col = "observation_date" if "observation_date" in df.columns else df.columns[0]
@@ -101,7 +127,7 @@ def fred_series(sid: str = "DTB3"):
     return out
 
 
-SOURCES = {"yahoo": yahoo_closes, "cboe": cboe_history, "fred": fred_series}
+SOURCES = {"yahoo": yahoo_closes, "cboe": cboe_history, "fred": fred_series, "ohlc": yahoo_ohlc}
 
 
 # ---- ATM IV from the chain archive ---------------------------------------------------------------
@@ -193,6 +219,23 @@ def refresh(home, log=lambda *_: None) -> dict:
 
     m = market["spx"].merge(market["vix"].rename(columns={"close": "vix"}), on="date", how="inner")
     m = m.merge(market["vix3m"].rename(columns={"close": "vix3m"}), on="date", how="left")
+    for name, sym in VOL_INDICES.items():  # optional: a missing one leaves its column empty
+        cached = root / "market" / f"{name}.parquet"
+        try:
+            v = merge_cache(cached, SOURCES["cboe"](sym))
+        except Exception as exc:  # noqa: BLE001
+            v = pd.read_parquet(cached) if cached.exists() else None
+            out["notes"].append(f"{sym}: {exc}; " + ("used the cache" if v is not None else "column left empty"))
+        if v is not None:
+            m = m.merge(v.rename(columns={"close": name}), on="date", how="left")
+    ohlc_path = root / "market" / "spx_ohlc.parquet"
+    try:
+        ohlc = merge_cache(ohlc_path, SOURCES["ohlc"]("^GSPC"))
+    except Exception as exc:  # noqa: BLE001
+        ohlc = pd.read_parquet(ohlc_path) if ohlc_path.exists() else None
+        out["notes"].append(f"^GSPC OHLC: {exc}; " + ("used the cache" if ohlc is not None else "no range volatility"))
+    if ohlc is not None:
+        m = m.merge(ohlc[["date", "open", "high", "low"]], on="date", how="left")
     from sophie_option_research.features import build_features
 
     feats = build_features(m, iv)
@@ -222,14 +265,14 @@ def refresh(home, log=lambda *_: None) -> dict:
         out[name] = {"rows": len(b), "end": f"{b['date'].max():%Y-%m-%d}", "path": str(path)}
     tpath = root / "benchmarks" / f"{TBILL}.parquet"
     try:
-        tb = merge_cache(tpath, SOURCES["fred"]("DTB3"))
+        tb = merge_cache(tpath, tbill_rates())
     except Exception as exc:  # noqa: BLE001 - offline: keep the cache
         tb = pd.read_parquet(tpath) if tpath.exists() else None
         out["notes"].append(f"DTB3: {exc}; " + ("used the cache" if tb is not None else "T-bill series not built"))
     if tb is not None:
         datasets.add(home, TBILL, str(tpath), "series",
-                     description="3-month T-bill secondary market rate (FRED DTB3), % a year: the interest options_roll "
-                                 "pays on the account with interest='tbill'.")
+                     description="3-month T-bill rate, % a year (FRED DTB3, or Yahoo ^IRX when FRED does not answer): "
+                                 "the interest options_roll pays on the account with interest='tbill'.")
         out[TBILL] = {"rows": len(tb), "end": f"{tb['date'].max():%Y-%m-%d}", "path": str(tpath)}
     try:
         import json

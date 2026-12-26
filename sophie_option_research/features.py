@@ -36,11 +36,76 @@ COLUMNS = {
     "day_of_week": "0 = Monday",
     "atm_iv": "~30-DTE at-the-money implied vol from the chain archive (vol points)",
     "atm_iv_rank": "ATM IV percentile in its trailing 252 days (0-1)",
+    # Cboe volatility indices (empty before each index's history starts)
+    "vix9d": "Cboe 9-day VIX", "vix6m": "Cboe 6-month VIX", "vvix": "Cboe VVIX (vol of VIX)",
+    "skew_index": "Cboe SKEW index", "vix1d": "Cboe 1-day VIX (from 2022-05)", "cor3m": "Cboe 3-month implied correlation",
+    "vix9d_ratio": "VIX9D / VIX (above 1: short-dated stress)", "vix_vix3m": "VIX / VIX3M (above 1: inverted curve)",
+    "curve_inverted": "1 when VIX > VIX3M",
+    # range volatility and the forecast premium
+    "parkinson_21d": "Parkinson high-low volatility over 21 days, annualised vol points",
+    "garman_klass_21d": "Garman-Klass OHLC volatility over 21 days, annualised vol points",
+    "rv_har_21d": "HAR forecast (Corsi 2009) of the next 21 days' close-to-close realised vol from range-variance "
+                  "regressors, fitted on prior data only (vol points)",
+    "vrp_har": "VIX minus the HAR forecast: the forward-looking premium (vol points)",
+    "vrp_har_z": "EWM z-score of vrp_har (span 126)",
+    # triggers
+    "ret_1d": "SPX 1-day return", "vix_jump_1d": "VIX 1-day change (fraction)",
+    "vix_above_bb20": "1 when VIX closes above its 20-day mean + 2 SD (Benklifa, Place)",
+    "vix_pct_600": "VIX percentile in its trailing 600 days (McMillan)",
+    "vix_pct_600_turned": "1 when vix_pct_600 was >= 0.9 in the last 5 days and VIX fell today",
+    "jump_day": "1 when SPX fell more than 4% today", "vol_jump_day": "1 when VIX rose more than 4 points today",
+    "days_since_shock": "trading days since the last jump_day or vol_jump_day (999 before any)",
+    "vix_ewma95": "EWMA of VIX, decay 0.95 (Sinclair 2013)", "vix_below_ewma": "1 when VIX < vix_ewma95",
+    # regime labels
+    "vix_quintile": "VIX quintile 1-5 against the expanding history before that day (Malkiel's no-look-ahead rule)",
+    "era": "structural era: 0 to 2018-01, 1 to 2020-02 (after Volmageddon), 2 to 2022-04, 3 from 2022-05 (daily expiries)",
 }
+ERAS = (("2018-02-01", 1), ("2020-03-01", 2), ("2022-05-01", 3))
 
 # model inputs for meta-labeling: no keys, no raw price levels
 ML_FEATURES = ["vix", "vix_rank", "vix_chg_5d", "rsi14", "realized_vol_20d", "vol_risk_premium", "vrp_z",
-               "term_slope", "ret_5d", "ret_21d", "sma50_above_sma200", "dist_from_high_52w", "day_of_week"]
+               "term_slope", "ret_5d", "ret_21d", "sma50_above_sma200", "dist_from_high_52w", "day_of_week",
+               "vrp_har", "vrp_har_z", "vix_vix3m", "parkinson_21d"]
+
+
+def har_forecast(daily_var, target_var=None, horizon: int = 21, refit: int = 21, min_obs: int = 500):
+    """HAR (Corsi 2009) forecast of the mean daily `target_var` (default: `daily_var`) over the next `horizon` days,
+    from the daily, weekly (5) and monthly (22) averages of `daily_var`. Range variance as the regressors (less noise)
+    with close-to-close variance as the target gives an unbiased forecast of the volatility VIX prices, overnight gaps
+    included. The OLS is refitted every `refit` days on rows whose target was fully
+    known by then (no look-ahead); NaN until `min_obs` such rows exist."""
+    import numpy as np
+    import pandas as pd
+
+    v = pd.Series(daily_var, dtype=float).reset_index(drop=True)
+    x = pd.DataFrame({"d": v, "w": v.rolling(5).mean(), "m": v.rolling(22).mean()})
+    tv = v if target_var is None else pd.Series(target_var, dtype=float).reset_index(drop=True)
+    y = tv[::-1].rolling(horizon).mean()[::-1].shift(-1)  # mean of the next `horizon` days
+    out = np.full(len(v), np.nan)
+    beta = None
+    for i in range(len(v)):
+        if i % refit == 0:
+            known = i - horizon  # rows 0..known have targets that end on or before day i
+            if known >= 0:
+                xs, ys = x.iloc[: known + 1], y.iloc[: known + 1]
+                ok = xs.notna().all(axis=1) & ys.notna()
+                if ok.sum() >= min_obs:
+                    a = np.column_stack([np.ones(ok.sum()), xs[ok].to_numpy()])
+                    beta = np.linalg.lstsq(a, ys[ok].to_numpy(), rcond=None)[0]
+        if beta is not None and x.iloc[i].notna().all():
+            out[i] = max(beta[0] + beta[1:] @ x.iloc[i].to_numpy(), 1e-10)
+    return pd.Series(out, index=getattr(daily_var, "index", None))
+
+
+def expanding_quintile(series, min_obs: int = 252):
+    """1-5: which quintile of the series' own history before that day the value falls in (NaN before min_obs)."""
+    import numpy as np
+    import pandas as pd
+
+    s = pd.Series(series, dtype=float)
+    qs = [s.expanding(min_obs).quantile(p).shift(1) for p in (0.2, 0.4, 0.6, 0.8)]
+    out = 1 + sum((s > q).astype(float) for q in qs)
+    return out.where(qs[0].notna(), np.nan)
 
 
 def rsi(prices, period: int = 14):
@@ -100,6 +165,45 @@ def build_features(market, atm_iv=None):
         out[f"rsi{n}_min_5d"] = r.rolling(5).min()
         out[f"rsi{n}_min_10d"] = r.rolling(10).min()
     out["term_slope"] = (df["vix3m"].astype(float) - vix) if "vix3m" in df.columns else np.nan
+    for col in ("vix9d", "vix6m", "vvix", "skew_index", "vix1d", "cor3m"):
+        out[col] = df[col].astype(float) if col in df.columns else np.nan
+    out["vix9d_ratio"] = out["vix9d"] / vix
+    out["vix_vix3m"] = (vix / df["vix3m"].astype(float)) if "vix3m" in df.columns else np.nan
+    out["curve_inverted"] = (out["vix_vix3m"] > 1).astype(float).where(out["vix_vix3m"].notna())
+    logr = np.log(close / close.shift(1))
+    if {"high", "low", "open"} <= set(df.columns):
+        hl = np.log(df["high"].astype(float) / df["low"].astype(float))
+        co = np.log(close / df["open"].astype(float))
+        pk_var = hl ** 2 / (4 * np.log(2))
+        gk_var = 0.5 * hl ** 2 - (2 * np.log(2) - 1) * co ** 2
+        out["parkinson_21d"] = np.sqrt(pk_var.rolling(21).mean() * TRADING_DAYS) * 100
+        out["garman_klass_21d"] = np.sqrt(gk_var.clip(lower=0).rolling(21).mean() * TRADING_DAYS) * 100
+        daily_var = pk_var.where(pk_var > 0, logr ** 2)  # a flat range day (old data) falls back to the close
+    else:
+        out["parkinson_21d"] = out["garman_klass_21d"] = np.nan
+        daily_var = logr ** 2
+    out["rv_har_21d"] = np.sqrt(har_forecast(daily_var.reset_index(drop=True), (logr ** 2).reset_index(drop=True))
+                                .to_numpy() * TRADING_DAYS) * 100
+    out["vrp_har"] = vix - out["rv_har_21d"]
+    out["vrp_har_z"] = ewm_z_score(out["vrp_har"])
+    out["ret_1d"] = close.pct_change()
+    out["vix_jump_1d"] = vix.pct_change()
+    out["vix_above_bb20"] = (vix > vix.rolling(20).mean() + 2 * vix.rolling(20).std()).astype(int)
+    out["vix_pct_600"] = rolling_percentile(vix, 600)
+    out["vix_pct_600_turned"] = ((out["vix_pct_600"].rolling(5, min_periods=1).max() >= 0.9)
+                                 & (vix < vix.shift(1))).astype(int)
+    out["jump_day"] = (out["ret_1d"] < -0.04).astype(int)
+    out["vol_jump_day"] = (vix.diff() > 4).astype(int)
+    shock = (out["jump_day"] + out["vol_jump_day"]) > 0
+    last = pd.Series(np.where(shock, np.arange(len(out)), np.nan)).ffill()
+    out["days_since_shock"] = (np.arange(len(out)) - last).fillna(999).astype(int)
+    out["vix_ewma95"] = vix.ewm(alpha=0.05, adjust=False).mean()
+    out["vix_below_ewma"] = (vix < out["vix_ewma95"]).astype(int)
+    out["vix_quintile"] = expanding_quintile(vix)
+    era = pd.Series(0, index=out.index)
+    for start, code in ERAS:
+        era[out["date"] >= pd.Timestamp(start)] = code
+    out["era"] = era
     out["vix_ratio_max_10d"] = (vix / df["vix3m"].astype(float)).rolling(10, min_periods=1).max() \
         if "vix3m" in df.columns else np.nan
     if atm_iv is not None and len(atm_iv):
