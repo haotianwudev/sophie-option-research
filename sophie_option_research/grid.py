@@ -27,7 +27,9 @@ from pathlib import Path
 
 KEEP = ("campaigns", "excess_ann_return", "sortino", "return_on_stress", "max_drawdown", "worst_loss_per_credit",
         "p_loss_over_5x_credit", "cvar_5", "dsr", "n_trials", "n_trials_effective", "bootstrap_p", "passed", "not_run",
-        "peak_to_mean", "mean_stress_loss", "peak_stress_loss", "stressed_total_return")
+        "peak_to_mean", "mean_stress_loss", "peak_stress_loss", "stressed_total_return", "return_on_mean_stress",
+        "peak_stress_entry", "stress_live", "spy_mix", "spy_series", "beats_spy_stress_info", "gate_set", "provisional",
+        "benchmarks")
 
 
 def load_job(path: Path) -> dict:

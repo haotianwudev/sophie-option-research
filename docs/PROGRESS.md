@@ -2,6 +2,20 @@
 
 Newest first. Each entry: what changed, how it was verified, what is next.
 
+## 2026-12-26 — 0.16.0: live stress repricing; return on mean stress; switching costs in the regime study
+
+- **Live stress** (`evaluate.live_scenario_losses`, `peak_stress(live=True)`, `daily_scenario_stress(live=True)`,
+  the defaults): every open leg's scenario loss is repriced each day at that day's spot, IV (last known when
+  carried) and time left, from that day's mark, instead of holding the entry-day figure for the leg's life. The
+  evaluation's capital (peak / 0.20) and the books' per-scenario netting use it. Sizing (`stress_budget`) still uses
+  the entry figure, which is what is known when a campaign opens. Peaks rise: x1.07 for a naked 0.40-delta put, x1.20
+  for the 0.40-delta spread with a 0.03 wing, x2.45 for a short 0.10-delta call (it drifts toward the money in rallies).
+  `peak_stress_entry` is kept for reference.
+- **`return_on_mean_stress`**: annual P&L per $ of the crash loss carried on an average active day, beside
+  `return_on_stress` (per $ of the peak), so skip rules are not charged for a peak a few overlapping weeks set.
+- **`regime_book(switch_cost=0.001)`**: weight turnover is charged (a full switch costs 0.1% of stress capital).
+- `grid` keeps the new evaluation fields. 65 tests pass (new: live stress repricing).
+
 ## 2026-12-26 — 0.15.0: SPY with dividends; momentum control feature
 
 - **Bug fix:** the SPY benchmark (`evaluate`, `spy_excess`, the SPY-plus test) used the S&P price index, 2.07% a year

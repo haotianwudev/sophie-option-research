@@ -48,9 +48,15 @@ def test_stress_budget_sizes_every_campaign_to_the_same_crash_loss(home):
     marks = RunStore(home).frame(r["run_id"], "marks")
     per = [v for (c, leg), v in stress_by_leg(marks, "put").items() if leg == 0]
     assert per and max(abs(v - 5000) for v in per) < 1.0          # every campaign's first leg: 5000 at entry
-    fixed = evaluate(home, run(home, target_delta=0.3, entry_frequency="MS")["run_id"])
-    sized = evaluate(home, r["run_id"])
-    assert sized["peak_to_mean"] <= fixed["peak_to_mean"] + 1e-9 and sized["peak_to_mean"] >= 1.0
+    def entry_peak_to_mean(run_id):  # the sizing evens out the crash loss known at entry (live stress drifts after)
+        m = RunStore(home).frame(run_id, "marks")
+        peak, daily = peak_stress(m, "put", live=False)
+        return peak / daily[daily > 0].mean()
+
+    fixed = entry_peak_to_mean(run(home, target_delta=0.3, entry_frequency="MS")["run_id"])
+    sized = entry_peak_to_mean(r["run_id"])
+    assert sized <= fixed + 1e-9 and sized >= 1.0
+    assert evaluate(home, r["run_id"])["peak_to_mean"] >= 1.0
 
 
 def test_untested_gates_do_not_pass_and_twins_supply_them(home):
@@ -209,3 +215,23 @@ def test_regime_book_walks_forward_against_the_static_book(home):
         import pytest
         pytest.skip(str(exc))
     assert r["years"] >= 1 and abs(r["mean_leverage"] - 1.0) < 1e-9 and "static_sortino" in r
+
+
+def test_live_stress_reprices_open_legs_each_day(home):
+    from sophie_code.quant.store import RunStore
+
+    from sophie_option_research.evaluate import evaluate, live_scenario_losses, peak_stress
+
+    r = run(home, target_delta=0.3, entry_frequency="W-MON", stress_budget=5000)
+    marks = RunStore(home).frame(r["run_id"], "marks")
+    live = live_scenario_losses(marks, "put")
+    assert len(live) == len(marks) and (live["down"] > 0).mean() > 0.9  # a short put loses in the crash scenario
+    entry_rows = marks["quote"] == "entry"
+    first = live.set_index(["campaign_id", "leg", "date"]).loc[
+        list(zip(marks.loc[entry_rows, "campaign_id"], marks.loc[entry_rows, "leg"], marks.loc[entry_rows, "date"]))]
+    assert abs(first["down"].iloc[0] - 5000) < 50  # on the entry day, live = the entry figure the sizing used
+    pl, _ = peak_stress(marks, "put")
+    pe, _ = peak_stress(marks, "put", live=False)
+    assert pl > 0 and pe > 0
+    e = evaluate(home, r["run_id"])
+    assert e["stress_live"] and e["peak_stress_entry"] == pe and e["return_on_mean_stress"] is not None

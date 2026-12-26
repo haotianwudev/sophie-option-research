@@ -245,7 +245,7 @@ def _regime_weights(X, reg, rule: str, min_days: int, add_flag=None, cap: float 
 
 def regime_book(home, members: dict, rule: str = "pick", regime_col: str = "regime_vix_curve", first_year: int = 2014,
                 min_days: int = 60, add_col: str = "bottom_turn_5d", cap: float = 2.0, shuffle_seed: int | None = None,
-                features: str = "spx_features") -> dict:
+                features: str = "spx_features", switch_cost: float = 0.001) -> dict:
     """Walk-forward regime allocation over library members' stored daily P&L (stress-normalised, so an equal-weight
     mix keeps the crash loss of one member). Each January, from training data only, a weight vector per regime label
     (the label known at the previous close); applied to the next year; the years chained. Rules: `pick` (the best
@@ -254,7 +254,9 @@ def regime_book(home, members: dict, rule: str = "pick", regime_col: str = "regi
     logistic regression on the entry features predicts the best member over the next 5 days). `shuffle_seed`: the
     control with regime labels shuffled in 21-day blocks. Daily re-weighting of P&L streams approximates switching
     which campaigns are opened; it is exact only for positions shorter than the switch interval. Returns the chained
-    out-of-sample series and stats against the static equal-weight book."""
+    out-of-sample series and stats against the static equal-weight book. `switch_cost`: charged on each day's weight
+    turnover (sum of |w_t - w_t-1|, a full switch = 2) x half of it, as a share of stress capital (default 0.001: about
+    the round-trip half-spread of a spread position); the static book pays none."""
     import numpy as np
     import pandas as pd
     from sophie_code.quant import datasets
@@ -302,7 +304,9 @@ def regime_book(home, members: dict, rule: str = "pick", regime_col: str = "regi
                 r = pd.Series([X.loc[d, p] for d, p in pick.items()], index=pick.index)
             else:
                 r = static[te]
-            chained.append(r)
+            sw = (pick != pick.shift()).astype(float)
+            sw.iloc[0] = 0.0
+            chained.append(r - switch_cost * sw)
             lev.append(pd.Series(1.0, index=r.index))
             continue
         wmap, eq, mult = _regime_weights(X[tr], reg[tr], rule, min_days, add[tr] if add is not None else None, cap)
@@ -310,7 +314,9 @@ def regime_book(home, members: dict, rule: str = "pick", regime_col: str = "regi
         m = pd.Series(1.0, index=W.index)
         if rule == "pick_add" and add is not None and mult > 1:
             m = m.where(~(add[te].fillna(0) > 0), mult)
-        chained.append((X[te] * W).sum(axis=1) * m)
+        Wm = W.mul(m, axis=0)
+        turn = Wm.diff().abs().sum(axis=1).fillna(0.0) / 2
+        chained.append((X[te] * W).sum(axis=1) * m - switch_cost * turn)
         lev.append(m)
     oos = pd.concat(chained).sort_index()
     st = static.reindex(oos.index)

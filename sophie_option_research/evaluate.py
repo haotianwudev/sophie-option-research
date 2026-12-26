@@ -167,10 +167,56 @@ def stress_by_leg(marks, kind: str, by_scenario: bool = False):
     return out
 
 
-def daily_scenario_stress(marks, kind: str):
-    """DataFrame by date, columns down / up: the summed scenario loss of the legs open that day (gains net)."""
+def live_scenario_losses(marks, kind: str):
+    """Per mark row (one open leg on one close), its $ loss in each scenario repriced **that day**: today's spot, IV
+    (the last known when the quote was carried) and time left, from today's mark (gains negative). A leg that has
+    moved against the seller carries more crash loss than at entry; a leg nearly expired carries less. Columns
+    campaign_id, leg, date, down, up."""
+    import numpy as np
+    import pandas as pd
+    from scipy.special import ndtr
+
+    m = marks.sort_values(["campaign_id", "leg", "date"]).copy()
+    g = m.groupby(["campaign_id", "leg"], sort=False)
+    iv = pd.to_numeric(m["iv"], errors="coerce").where(lambda v: v > 0)
+    m["iv_"] = iv.groupby([m["campaign_id"], m["leg"]]).ffill().fillna(0.2)
+    m["spot_"] = pd.to_numeric(m["spot"], errors="coerce").groupby([m["campaign_id"], m["leg"]]).ffill()
+    m["spot_"] = m["spot_"].fillna(m["strike"].astype(float))
+    t = np.maximum((pd.to_datetime(m["expiration"]) - pd.to_datetime(m["date"])).dt.days.to_numpy(), 1) / 365.0
+    k = m["strike"].astype(float).to_numpy()
+    ws = pd.to_numeric(m["wing_strike"], errors="coerce").to_numpy() if "wing_strike" in m else np.full(len(m), np.nan)
+    wm = pd.to_numeric(m["wing_mark"], errors="coerce").fillna(0.0).to_numpy() if "wing_mark" in m else np.zeros(len(m))
+    has_w = ~np.isnan(ws)
+    mark = m["mark"].astype(float).to_numpy()
+    short_mark = mark + np.where(has_w, wm, 0.0)
+    scale = m["contracts"].astype(float).to_numpy() * 100
+
+    def bs(s, kk, vol):
+        sd = vol * np.sqrt(t)
+        d1 = (np.log(s / kk) + 0.5 * vol ** 2 * t) / sd
+        d2 = d1 - sd
+        return (kk * ndtr(-d2) - s * ndtr(-d1)) if kind == "put" else (s * ndtr(d1) - kk * ndtr(d2))
+
+    out = m[["campaign_id", "leg", "date"]].copy()
+    for name, (move, dvol) in SCENARIOS.items():
+        s2 = m["spot_"].to_numpy() * (1 + move)
+        v2 = np.maximum(m["iv_"].to_numpy() + dvol, 0.05)
+        loss = bs(s2, k, v2) - short_mark
+        wk = np.where(has_w, ws, k)
+        loss = np.where(has_w, np.minimum(loss - (bs(s2, wk, v2) - wm), np.abs(k - wk)), loss)
+        out[name] = loss * scale
+    return out
+
+
+def daily_scenario_stress(marks, kind: str, live: bool = True):
+    """DataFrame by date, columns down / up: the summed scenario loss of the legs open that day (gains net). `live`
+    (the default since plugin 0.16.0): each leg repriced that day; otherwise its entry-day figure held for its life."""
     import pandas as pd
 
+    if live:
+        df = live_scenario_losses(marks, kind)
+        df = df.set_index(pd.to_datetime(df["date"]))[["down", "up"]]
+        return df.groupby(level=0).sum().sort_index()
     per = stress_by_leg(marks, kind, by_scenario=True)
     m = marks[["campaign_id", "leg", "date"]].drop_duplicates()
     rows = [per.get((c, lg), {"down": 0.0, "up": 0.0}) for c, lg in zip(m["campaign_id"], m["leg"])]
@@ -178,10 +224,20 @@ def daily_scenario_stress(marks, kind: str):
     return df.groupby(level=0).sum().sort_index()
 
 
-def peak_stress(marks, kind: str) -> tuple[float, object]:
-    """(largest summed stress loss of legs open on one day, that day's stress series by date)."""
+def peak_stress(marks, kind: str, live: bool = True) -> tuple[float, object]:
+    """(largest summed stress loss of legs open on one day, that day's stress series by date). Each leg's stress is
+    its loss in the down scenario (and the up one for calls), at least 0; `live` reprices it every day (default since
+    plugin 0.16.0), otherwise the entry-day figure is held for the leg's life."""
+    import numpy as np
     import pandas as pd
 
+    if live:
+        df = live_scenario_losses(marks, kind)
+        leg = np.maximum(0.0, df["down"].to_numpy())
+        if kind == "call":
+            leg = np.maximum(leg, df["up"].to_numpy())
+        daily = pd.Series(leg, index=pd.to_datetime(df["date"])).groupby(level=0).sum().sort_index()
+        return (float(daily.max()) if len(daily) else 0.0), daily.rename("stress")
     per = stress_by_leg(marks, kind)
     m = marks[["campaign_id", "leg", "date"]].drop_duplicates()
     m = m.assign(stress=[per.get((c, lg), 0.0) for c, lg in zip(m["campaign_id"], m["leg"])])
@@ -293,7 +349,12 @@ def evaluate(home, run_id: str, n_trials: int = 1, baseline_run: str | None = No
     path = x.cumsum()
     on = stress_daily[stress_daily > 0]
     out.update(mean_stress_loss=float(on.mean()) if len(on) else None,
-               peak_to_mean=float(peak / on.mean()) if len(on) and on.mean() > 0 else None)
+               peak_to_mean=float(peak / on.mean()) if len(on) and on.mean() > 0 else None,
+               peak_stress_entry=peak_stress(marks, kind, live=False)[0], stress_live=True)
+    # exposure-adjusted: annual P&L per $ of the crash loss carried on an average active day (skip rules are not
+    # charged for a peak that a few overlapping weeks set); return_on_stress stays per $ of the peak
+    out["return_on_mean_stress"] = (float(pnl_d.mean() * TRADING_DAYS / on.mean()) if len(on) and on.mean() > 0
+                                    else None)
     out.update(capital_at_20pct_stress=cap, peak_stress_loss=peak, excess_ann_return=float(x.mean() * TRADING_DAYS),
                ann_return=float(total.mean() * TRADING_DAYS), tbill_ann=float(rf.mean() * TRADING_DAYS),
                sortino=sortino(x), cvar_5=cvar(x), max_drawdown=float((path - path.cummax()).min()),
