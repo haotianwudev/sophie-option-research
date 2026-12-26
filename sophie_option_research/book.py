@@ -245,7 +245,7 @@ def _regime_weights(X, reg, rule: str, min_days: int, add_flag=None, cap: float 
 
 def regime_book(home, members: dict, rule: str = "pick", regime_col: str = "regime_vix_curve", first_year: int = 2014,
                 min_days: int = 60, add_col: str = "bottom_turn_5d", cap: float = 2.0, shuffle_seed: int | None = None,
-                features: str = "spx_features", switch_cost: float = 0.001) -> dict:
+                features: str = "spx_features", switch_cost: float = 0.001, decide: str | None = "W-MON") -> dict:
     """Walk-forward regime allocation over library members' stored daily P&L (stress-normalised, so an equal-weight
     mix keeps the crash loss of one member). Each January, from training data only, a weight vector per regime label
     (the label known at the previous close); applied to the next year; the years chained. Rules: `pick` (the best
@@ -256,7 +256,9 @@ def regime_book(home, members: dict, rule: str = "pick", regime_col: str = "regi
     which campaigns are opened; it is exact only for positions shorter than the switch interval. Returns the chained
     out-of-sample series and stats against the static equal-weight book. `switch_cost`: charged on each day's weight
     turnover (sum of |w_t - w_t-1|, a full switch = 2) x half of it, as a share of stress capital (default 0.001: about
-    the round-trip half-spread of a spread position); the static book pays none."""
+    the round-trip half-spread of a spread position); the static book pays none. `decide`: the regime label is read
+    on that schedule (default the weekly entry day, its label known at the prior close) and held until the next, as a weekly entry rule would; None reads it
+    every day."""
     import numpy as np
     import pandas as pd
     from sophie_code.quant import datasets
@@ -270,6 +272,8 @@ def regime_book(home, members: dict, rule: str = "pick", regime_col: str = "regi
     f = datasets.load(datasets.get(home, features), home=home)
     f = f.set_index(pd.to_datetime(f["date"])).sort_index()
     reg = f[regime_col].shift(1).reindex(X.index)
+    if decide:
+        reg = reg.resample(decide).last().reindex(X.index, method="ffill")  # the entry day's label (known at the prior close)
     if shuffle_seed is not None:
         rng = np.random.default_rng(shuffle_seed)
         blocks = np.arange(len(reg)) // 21

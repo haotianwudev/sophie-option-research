@@ -127,9 +127,11 @@ def build(home, cells: dict, models=("logit", "tree"), dataset: str = "spx_featu
     return report
 
 
-def add_random_skips(home, dataset: str = "spx_features_ml", n: int = 20, rate: float = 0.35, seed0: int = 1000) -> int:
-    """The tournament's control: columns rand_skip_<k> (1 = skip that day), independent draws at `rate`, seeds
-    seed0..seed0+n-1, so a skip filter can be compared with chance at the same skip rate."""
+def add_random_skips(home, dataset: str = "spx_features_ml", n: int = 20, rate: float = 0.35, seed0: int = 1000,
+                     prefix: str = "rand_skip") -> int:
+    """The tournament's control: columns <prefix>_<k> (1 = skip that day), independent draws at `rate`, seeds
+    seed0..seed0+n-1, so a skip filter can be compared with chance at the same skip rate. Give each rate its own
+    prefix (e.g. rand43_skip at 0.43) so the controls of other rates are kept."""
     from pathlib import Path
 
     import numpy as np
@@ -139,7 +141,7 @@ def add_random_skips(home, dataset: str = "spx_features_ml", n: int = 20, rate: 
     ds = datasets.get(home, dataset)
     f = datasets.load(ds, home=home)
     for k in range(n):
-        f[f"rand_skip_{k}"] = (np.random.default_rng(seed0 + k).random(len(f)) < rate).astype(int)
+        f[f"{prefix}_{k}"] = (np.random.default_rng(seed0 + k).random(len(f)) < rate).astype(int)
     f["date"] = pd.to_datetime(f["date"]).astype("datetime64[ns]")
     f.to_parquet(Path(ds.path), index=False)
     return n

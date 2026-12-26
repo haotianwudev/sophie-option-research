@@ -2,6 +2,15 @@
 
 Newest first. Each entry: what changed, how it was verified, what is next.
 
+## 2026-12-26 — 0.16.1: weekly regime decisions; random-skip controls at any rate
+
+- **`regime_book(decide="W-MON")`**: the regime label is read on the weekly entry day (the label known at the prior
+  close) and held for the week, as a weekly entry rule would; daily flips (about 36 a year) had let switching costs
+  dominate. `decide=None` keeps the daily reading.
+- **`add_random_skips(prefix=...)`**: controls at a second rate get their own columns (e.g. `rand43_skip_<k>` at 0.43,
+  `rand85_skip_<k>` at 0.85) so a skip rule is compared with chance at its own skip rate (study s17).
+- 65 tests pass.
+
 ## 2026-12-26 — 0.16.0: live stress repricing; return on mean stress; switching costs in the regime study
 
 - **Live stress** (`evaluate.live_scenario_losses`, `peak_stress(live=True)`, `daily_scenario_stress(live=True)`,
