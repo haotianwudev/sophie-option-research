@@ -61,6 +61,13 @@ side), `quantity` 1, `size_round` "none", `capital` 100000, `root`. `entry_filte
   spot - OTM, 10% of strike for puts / of spot for calls), per contract, at the entry's spot and each leg's opening
   premium) would pass that share of the equity then, e.g. 0.5. Reported as `max_margin_share`.
 
+- **exits and risk** (options_roll/7): `take_profit` (close when P&L reaches that share of the leg's credit, e.g. 0.5),
+  `stop_multiple` (close when the mark reaches k x the credit, e.g. 2), `buyback_price` (close when the mark is at or
+  under a price) or `buyback_price_per_day` x trading days left capped at `buyback_cap` (Wolfinger's penny a day); the
+  buy-backs act only with more than `close_min_dte` DTE. `roll_delta` / `roll_dte`: what a roll re-sells (default
+  target_delta / entry_dte), so Place's bands are one spec. `kill_if` (an expression over `features`): no new campaign
+  while true; with `kill_close` true, open legs are closed that day (`kill`). `pause_after_month_loss` (e.g. 0.06): no
+  new campaign for the rest of a month once the account is down that share of `capital` since the month began.
 - **credit spreads** (options_roll/6): `wing_delta` (the long wing at that |delta|, further out of the money) or
   `wing_width` (index points beyond the short strike, the nearest listed strike at least that far) turns every leg into
   a vertical on the same expiration: a put credit spread (`option_type` "put") or a call credit spread ("call").
@@ -104,7 +111,9 @@ DEFAULTS = {"target_delta": 0.30, "entry_dte": 45, "dte_tolerance": 12, "exit_dt
             "capital": 100_000.0, "close_below_delta": None, "close_above_delta": None, "close_min_dte": 7,
             "max_open": None, "size": None, "size_round": "none", "option_type": "put", "roll_if": None,
             "roll_cooldown_days": None, "max_margin": None, "fees": 0.0, "interest": None, "stress_if": None,
-            "stress_fill_ratio": 1.0, "wing_delta": None, "wing_width": None}
+            "stress_fill_ratio": 1.0, "wing_delta": None, "wing_width": None, "take_profit": None, "stop_multiple": None,
+            "buyback_price": None, "buyback_price_per_day": None, "buyback_cap": None, "roll_delta": None,
+            "roll_dte": None, "kill_if": None, "kill_close": False, "pause_after_month_loss": None}
 EXTRA = {"root", "entry_filter", "features", "interest_data"}
 INTEREST = ("tbill",)
 MARK_COLUMNS = ["campaign_id", "leg", "date", "expiration", "strike", "mark", "abs_delta", "iv", "spot", "contracts",
@@ -143,6 +152,15 @@ class RollConfig:
     stress_fill_ratio: float = 1.0
     wing_delta: float | None = None
     wing_width: float | None = None
+    take_profit: float | None = None
+    stop_multiple: float | None = None
+    buyback_price: float | None = None
+    buyback_price_per_day: float | None = None
+    buyback_cap: float | None = None
+    roll_delta: float | None = None
+    roll_dte: int | None = None
+    kill_close: bool = False
+    pause_after_month_loss: float | None = None
 
     @classmethod
     def from_params(cls, params: dict) -> "RollConfig":
@@ -160,7 +178,14 @@ class RollConfig:
                  f"size[{self.size}]" if self.size else "",
                  f"roll_if[{self.roll_if}]" if self.roll_if else "",
                  f"cooldown{self.roll_cooldown_days}d" if self.roll_cooldown_days else "",
-                 f"margin<={self.max_margin:.0%}" if self.max_margin else ""]
+                 f"margin<={self.max_margin:.0%}" if self.max_margin else "",
+                 f"tp{self.take_profit}" if self.take_profit is not None else "",
+                 f"stop{self.stop_multiple}x" if self.stop_multiple is not None else "",
+                 f"bb${self.buyback_price}" if self.buyback_price is not None else "",
+                 f"bb{self.buyback_price_per_day}/d" if self.buyback_price_per_day is not None else "",
+                 f"roll->d{self.roll_delta}" if self.roll_delta is not None else "",
+                 f"roll->{self.roll_dte}dte" if self.roll_dte is not None else "",
+                 f"pause<-{self.pause_after_month_loss:.0%}/mo" if self.pause_after_month_loss else ""]
         if self.wing_delta is not None or self.wing_width is not None:
             parts.insert(0, f"spread[wing {'d' + str(self.wing_delta) if self.wing_delta is not None else str(self.wing_width) + 'pt'}]")
         side = "" if self.option_type == "put" else "call:"
@@ -256,7 +281,7 @@ def _mark(row, prev: float) -> tuple[float, str]:
 
 def simulate(puts, cfg: RollConfig, entry_dates, trading_dates, spot_by_date, sizes=None, caps=None, roll_ok=None,
              capital: float | None = None, skips: dict | None = None, marks: dict | None = None, stress=None,
-             mark_rows: list | None = None):
+             mark_rows: list | None = None, kill=None):
     """(legs, campaigns, values). values: rows (campaign_id, date, value), the campaign's value at that close
     after the day's events: realised P&L so far plus the open leg's mark (premium received minus today's mid).
     sizes / caps: {entry date: size multiplier / max open campaigns} from the `size` / `max_open` expressions
@@ -268,7 +293,12 @@ def simulate(puts, cfg: RollConfig, entry_dates, trading_dates, spot_by_date, si
     quote, "crossed", "no_bid"; see `_mark`). stress: {date: bool} from `stress_if` (None: never): fills on a true day
     pay `stress_fill_ratio` of the half-spread instead of `fill_ratio`. mark_rows (a list, filled in): one row per open
     leg per close (campaign, leg number, date, expiration, strike, mark per unit, |delta|, iv, spot, contracts,
-    quote kind), the run's `marks` frame.
+    quote kind), the run's `marks` frame. kill: {date: bool} from `kill_if` (None: never): no new campaign on a true day,
+    and with `kill_close` open legs are closed that day ("kill"). Exits by price (release 7): `take_profit` (P&L >= that
+    share of the leg's credit), `stop_multiple` (mark >= k x the credit), `buyback_price` (mark <= a price) or
+    `buyback_price_per_day` x trading days left (capped at `buyback_cap`), both only with more than `close_min_dte` DTE.
+    `roll_delta` / `roll_dte`: what a roll re-sells (default: target_delta / entry_dte). `pause_after_month_loss`: no new
+    campaign for the rest of a month once the account is down that share of `capital` since the month began.
     skips (a dict, filled in): how many entries each rule skipped. Campaigns are simulated in entry order, so everything a later entry looks at (rolls, open legs, values) is
     already known and lies on or before its date."""
     side = cfg.option_type
@@ -325,7 +355,29 @@ def simulate(puts, cfg: RollConfig, entry_dates, trading_dates, spot_by_date, si
     buy = lambda r, d: r["mid"] + ratio(d) * r["half"]  # noqa: E731
 
     frees = []  # per campaign, the date its slot frees: its close, or the day it goes into run-off
+    import bisect
+    import dataclasses
+
+    roll_cfg = dataclasses.replace(cfg, target_delta=cfg.roll_delta if cfg.roll_delta is not None else cfg.target_delta,
+                                   entry_dte=cfg.roll_dte if cfg.roll_dte is not None else cfg.entry_dte)
+    series = []  # every finished campaign's (dates, values), for the month-loss pause
+
+    def equity_at(d):
+        return float(capital or 0.0) + sum(vs[i - 1] for ds, vs in series if (i := bisect.bisect_right(ds, d)))
+
+    def month_start(d):
+        i = trading_dates.searchsorted(d.replace(day=1))
+        return trading_dates[i - 1] if i > 0 else None
+
     for cid, entry in enumerate(entry_dates):
+        if kill is not None and kill.get(entry, False):
+            skip("kill_if")
+            continue
+        if cfg.pause_after_month_loss:
+            ms = month_start(entry)
+            if ms is not None and equity_at(entry) - equity_at(ms) < -cfg.pause_after_month_loss * float(capital or 0.0):
+                skip("month_loss_pause")
+                continue
         cap = caps.get(entry) if caps is not None else cfg.max_open
         if cap is not None and sum(f > entry for f in frees) >= cap:
             skip("max_open")
@@ -442,6 +494,18 @@ def simulate(puts, cfg: RollConfig, entry_dates, trading_dates, spot_by_date, si
                 reason = "time_roll" if rolls < cfg.max_rolls else "exit"
             elif dte <= cfg.exit_dte:
                 reason = "exit"
+            elif kill is not None and cfg.kill_close and kill.get(date, False):
+                reason = "kill"
+            elif cfg.stop_multiple is not None and open_px > 0 and mark >= cfg.stop_multiple * open_px:
+                reason = "stop"
+            elif cfg.take_profit is not None and open_px > 0 and open_px - mark >= cfg.take_profit * open_px:
+                reason = "take_profit"
+            elif dte > cfg.close_min_dte and (
+                    (cfg.buyback_price is not None and mark <= cfg.buyback_price)
+                    or (cfg.buyback_price_per_day is not None
+                        and mark <= min(cfg.buyback_price_per_day * max(int(trading_dates.searchsorted(exp) - pos), 0),
+                                        cfg.buyback_cap if cfg.buyback_cap is not None else float("inf")))):
+                reason = "buyback_price"
             elif cfg.defensive_delta is not None and d == d and d >= cfg.defensive_delta and rolls < cfg.max_rolls:
                 reason = "defensive_roll"
             elif cfg.offensive_delta is not None and d == d and d <= cfg.offensive_delta and rolls < cfg.max_rolls:
@@ -464,8 +528,8 @@ def simulate(puts, cfg: RollConfig, entry_dates, trading_dates, spot_by_date, si
             if reason in ("defensive_roll", "offensive_roll", "time_roll"):
                 day = puts.loc[date]
                 if reason == "time_roll" and cfg.time_roll_same_strike:
-                    nxt = _pick(day, cfg, date, strike)
-                nxt = nxt if nxt is not None else _pick(day, cfg, date)
+                    nxt = _pick(day, roll_cfg, date, strike)
+                nxt = nxt if nxt is not None else _pick(day, roll_cfg, date)
             nw = None
             if nxt is not None and wing_on:
                 nw = find_wing(date, nxt.name[0], nxt.name[1])
@@ -490,6 +554,9 @@ def simulate(puts, cfg: RollConfig, entry_dates, trading_dates, spot_by_date, si
             pos += 1
         legs.extend(clegs)
         open_legs.extend((x["open_date"], x["close_date"], x["strike"], n, x["open_price"], x["wing_strike"]) for x in clegs)
+        if cfg.pause_after_month_loss:
+            mine = values[v0:]
+            series.append(([d for _, d, _ in mine], [v for _, _, v in mine]))
         if cfg.max_margin:
             mine = values[v0:]
             active.append((clegs[-1]["close_date"], [d for _, d, _ in mine], [v for _, _, v in mine]))
@@ -588,7 +655,7 @@ class RollEngine(Engine):
     summary = "short-put or short-call campaigns with defensive / offensive / time rolls, marked to market daily (option research plugin)"
 
     def version(self) -> str:
-        return "options_roll/6"  # 6: credit spreads (wing_delta / wing_width); single-leg results unchanged; 5: saved daily marks (marks.parquet), fees, interest on the account, stressed fills (all off by default); 2: size and expression max_open; 3: calls, roll_if, roll_cooldown_days, max_margin (put results unchanged); 4: no-bid legs marked at the ask, crossed quotes carry the last mark
+        return "options_roll/7"  # 7: price exits, roll targets, kill_if, month-loss pause (all off by default); 6: credit spreads (wing_delta / wing_width); single-leg results unchanged; 5: saved daily marks (marks.parquet), fees, interest on the account, stressed fills (all off by default); 2: size and expression max_open; 3: calls, roll_if, roll_cooldown_days, max_margin (put results unchanged); 4: no-bid legs marked at the ask, crossed quotes carry the last mark
 
     def guide(self) -> str:
         return GUIDE
@@ -655,7 +722,25 @@ class RollEngine(Engine):
             errors.append(f"size_round is one of {', '.join(SIZE_ROUND)}")
         if p.get("roll_if") is not None and not isinstance(p["roll_if"], str):
             errors.append('roll_if is an expression over features, e.g. "vix > 15"')
-        for k in ("size", "max_open", "roll_if", "stress_if"):
+        for k in ("take_profit",):
+            v = p.get(k)
+            if v is not None and not (isinstance(v, (int, float)) and 0 < v < 1):
+                errors.append("take_profit is the share of the leg's credit kept before closing, e.g. 0.5")
+        for k in ("stop_multiple",):
+            v = p.get(k)
+            if v is not None and not (isinstance(v, (int, float)) and v > 1):
+                errors.append("stop_multiple closes when the mark reaches k x the credit: k above 1, e.g. 2")
+        for k in ("buyback_price", "buyback_price_per_day", "buyback_cap"):
+            v = p.get(k)
+            if v is not None and not (isinstance(v, (int, float)) and v > 0):
+                errors.append(f"{k} is a positive price per unit (index points)")
+        pm = p.get("pause_after_month_loss")
+        if pm is not None and not (isinstance(pm, (int, float)) and 0 < pm < 1):
+            errors.append("pause_after_month_loss is a share of capital, e.g. 0.06")
+        rd = p.get("roll_delta")
+        if rd is not None and not (isinstance(rd, (int, float)) and 0 < rd < 1):
+            errors.append("roll_delta is the |delta| a roll re-sells, between 0 and 1")
+        for k in ("size", "max_open", "roll_if", "stress_if", "kill_if"):
             expr = p.get(k)
             if not isinstance(expr, str):
                 continue
@@ -725,9 +810,13 @@ class RollEngine(Engine):
         if isinstance(p.get("stress_if"), str):  # fills can happen after `end` (exits, rolls): to the loaded end
             stress = {d: v > 0 for d, v in feature_values(self.home, p["features"], p["stress_if"], spec.start,
                                                          load_end).items()}
+        kill = None
+        if isinstance(p.get("kill_if"), str):
+            kill = {d: v > 0 for d, v in feature_values(self.home, p["features"], p["kill_if"], spec.start,
+                                                       load_end).items()}
         skips, marks, mark_rows = {}, {}, []
         legs, camps, values = simulate(puts, cfg, entries, trading, spot, sizes, caps, roll_ok, float(p["capital"]), skips,
-                                       marks, stress, mark_rows)
+                                       marks, stress, mark_rows, kill)
         mark_frame = pd.DataFrame(mark_rows, columns=MARK_COLUMNS)
         skipped = len(entries) - len(camps)
         one, eq_at = skips.pop("margin_one_contract", None), skips.pop("margin_equity", None)

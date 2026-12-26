@@ -1,7 +1,11 @@
 """The research program's evaluation of a stored options_roll run (plan release 6): the common denominator, the tail
 and regime tables, and the gates, all computed from the run's equity, campaigns and saved marks. Read-only.
 
-Common denominator: **return on peak stress loss**. Each leg is repriced at its entry under fixed scenarios (Black-Scholes
+Common denominator: **return on peak stress loss**, on **stress-normalised capital**: every run is evaluated as if its
+capital were peak stress loss / 0.20 (the crash loss share of a fully collateralised index position), so return,
+Sortino, drawdowns and the regime gates are per unit of crash risk and do not depend on the spec's `capital`. Option
+P&L on that capital is the excess return over T-bills; T-bill interest (tbill_3m) is added for total returns; the
+benchmarks are measured as excess over T-bills too. Each leg is repriced at its entry under fixed scenarios (Black-Scholes
 at the entry IV, zero rates): "down" S&P -20% with implied vol +25 points, and for calls also "up" S&P +10% with vol
 unchanged; the leg's stress loss is the worst scenario's loss (a spread's is capped by its width). The book's peak stress
 loss is the largest sum over legs open on one day. Return on stress = average annual P&L / peak stress loss. The index
@@ -20,7 +24,8 @@ DOWN = (-0.20, 0.25)   # spot move, implied vol change (absolute, 0.25 = 25 poin
 UP = (0.10, 0.0)
 STRESS_PERIODS = {"feb_2018": ("2018-01-26", "2018-04-30"), "covid_2020": ("2020-02-19", "2020-06-30"),
                   "bear_2022": ("2022-01-03", "2022-10-31")}
-STRESS_BUDGET = 0.25   # largest drawdown allowed in a stress period, share of capital
+STRESS_BUDGET = 0.25   # largest drawdown allowed in a stress period, share of stress-normalised capital
+BENCH_STRESS = 0.20    # a fully collateralised index position's loss in the down scenario
 GATES = {
     "min_trades": "at least 100 campaigns over the full sample",
     "beats_put_sortino": "Sortino above cboe_put's over the same dates",
@@ -133,9 +138,19 @@ def leland_alpha(r, rm, rf_daily=0.0) -> float | None:
     return float(((r.mean() - rf_daily) - b * (rm.mean() - rf_daily)) * TRADING_DAYS)
 
 
-def _ann_return(equity, capital: float) -> float:
-    days = max((equity.index[-1] - equity.index[0]).days, 1)
-    return float((equity.iloc[-1] - equity.iloc[0]) / capital / (days / 365.25))
+def _tbill_daily(home, index):
+    """The T-bill's daily return on each day of `index` (prior day's % rate x days / 360); 0 without tbill_3m."""
+    import pandas as pd
+    from sophie_code.quant import datasets
+
+    try:
+        tb = datasets.load(datasets.get(home, "tbill_3m"), home=home)
+    except datasets.DatasetError:
+        return pd.Series(0.0, index=index)
+    rate = tb.set_index(pd.to_datetime(tb["date"]))["rate"].sort_index()
+    rate = rate[~rate.index.duplicated(keep="last")].reindex(rate.index.union(index)).ffill().reindex(index).fillna(0.0)
+    days = pd.Series(index, index=index).diff().dt.days.fillna(0)
+    return rate.shift(1).fillna(rate) / 100.0 * days / 360.0
 
 
 def evaluate(home, run_id: str, n_trials: int = 1, baseline_run: str | None = None, stressed_run: str | None = None) -> dict:
@@ -150,24 +165,31 @@ def evaluate(home, run_id: str, n_trials: int = 1, baseline_run: str | None = No
     if not run:
         raise ValueError(f"no single run matches {run_id!r}")
     p = run["spec"].get("params", {})
+    if p.get("interest"):
+        raise ValueError("evaluate a run without `interest`: the evaluation adds T-bill interest itself, on capital sized "
+                         "to the run's peak stress loss")
     kind = p.get("option_type", "put")
-    capital = float(p.get("capital", 100_000.0))
     eq = store.equity(run["run_id"]).sort_index()
     eq.index = pd.to_datetime(eq.index)
     t = store.trades(run["run_id"])
     marks = store.frame(run["run_id"], "marks")
     if marks is None:
         raise ValueError("this run has no saved marks: rerun it on options_roll/5 or later")
-    r = eq.pct_change().dropna()
     out: dict = {"run_id": run["run_id"], "name": run["spec"].get("name", ""), "kind": kind, "campaigns": len(t),
                  "start": f"{eq.index[0]:%Y-%m-%d}", "end": f"{eq.index[-1]:%Y-%m-%d}"}
-    ann = _ann_return(eq, capital)
     peak, stress_daily = peak_stress(marks, kind)
-    out.update(ann_return=ann, total_return=float(eq.iloc[-1] / eq.iloc[0] - 1), sortino=sortino(r), cvar_5=cvar(r),
-               max_drawdown=float((eq / eq.cummax() - 1).min()), peak_stress_loss=peak,
-               peak_stress_share=peak / capital,
-               return_on_stress=float(ann * capital / peak) if peak > 0 else None,
-               interest_earned=run["metrics"].get("interest_earned"))
+    if peak <= 0:
+        raise ValueError("no stress loss: the run holds no option")
+    cap = peak / BENCH_STRESS  # capital at which the peak crash loss is 20%, as for a fully collateralised index position
+    pnl_d = eq.diff().fillna(eq.iloc[0] - float(p.get("capital", eq.iloc[0])))
+    x = pnl_d / cap  # daily excess return (over T-bills) on stress-normalised capital
+    rf = _tbill_daily(home, eq.index)
+    total = x + rf
+    path = x.cumsum()
+    out.update(capital_at_20pct_stress=cap, peak_stress_loss=peak, excess_ann_return=float(x.mean() * TRADING_DAYS),
+               ann_return=float(total.mean() * TRADING_DAYS), tbill_ann=float(rf.mean() * TRADING_DAYS),
+               sortino=sortino(x), cvar_5=cvar(x), max_drawdown=float((path - path.cummax()).min()),
+               return_on_stress=float(x.mean() * TRADING_DAYS / BENCH_STRESS))
     pnl = t["pnl"].astype(float)
     credit = t["credit"].astype(float) if "credit" in t else None
     out["median_trade"] = float(pnl.median())
@@ -177,8 +199,14 @@ def evaluate(home, run_id: str, n_trials: int = 1, baseline_run: str | None = No
         rel = pnl / credit.where(credit > 0)
         for k in (2, 5, 10):
             out[f"p_loss_over_{k}x_credit"] = float((rel < -k).mean())
-    out["dsr"] = metrics.dsr(r, n_trials=max(int(n_trials), 1))
+    out["dsr"] = metrics.dsr(x, n_trials=max(int(n_trials), 1))
     out["n_trials"] = int(n_trials)
+    try:
+        from sophie_code.quant.robust import bootstrap_pvalue
+
+        out["bootstrap_p"] = bootstrap_pvalue(x, n_boot=500)["p_value"]
+    except ImportError:
+        out["bootstrap_p"] = None
 
     feats = datasets.load(datasets.get(home, "spx_features"), home=home)
     feats["date"] = pd.to_datetime(feats["date"])
@@ -198,15 +226,18 @@ def evaluate(home, run_id: str, n_trials: int = 1, baseline_run: str | None = No
         s = s.dropna()
         if len(s) < 30:
             continue
-        br = s.pct_change().dropna()
-        b_ann = float(s.iloc[-1] / s.iloc[0]) ** (365.25 / max((s.index[-1] - s.index[0]).days, 1)) - 1
-        out["benchmarks"][name] = {"sortino": sortino(br), "ann_return": b_ann, "return_on_stress": b_ann / 0.20,
-                                   "max_drawdown": float((s / s.cummax() - 1).min())}
-    out["leland_alpha_vs_spy"] = leland_alpha(r.to_numpy(), spy.pct_change().reindex(r.index).to_numpy())
+        bx = s.pct_change().dropna() - rf.reindex(s.index).fillna(0.0).iloc[1:]
+        bpath = bx.cumsum()
+        out["benchmarks"][name] = {"sortino": sortino(bx), "excess_ann_return": float(bx.mean() * TRADING_DAYS),
+                                   "ann_return": float((bx + rf.reindex(bx.index).fillna(0.0)).mean() * TRADING_DAYS),
+                                   "return_on_stress": float(bx.mean() * TRADING_DAYS / BENCH_STRESS),
+                                   "max_drawdown": float((bpath - bpath.cummax()).min())}
+    out["leland_alpha_vs_spy"] = leland_alpha(total.to_numpy(), spy.pct_change().reindex(total.index).to_numpy(),
+                                              float(rf.mean()))
 
     years = {}
-    for y, g in eq.groupby(eq.index.year):
-        row = {"strategy": float(g.iloc[-1] / g.iloc[0] - 1)}
+    for y, g in total.groupby(total.index.year):
+        row = {"strategy": float(g.sum())}
         for name, s in bench.items():
             sg = s.reindex(g.index).dropna()
             if len(sg) > 1:
@@ -217,11 +248,11 @@ def evaluate(home, run_id: str, n_trials: int = 1, baseline_run: str | None = No
     entry = pd.to_datetime(t["entry_date"])
     reg = {}
     for col in ("vix_quintile", "era"):
-        lab = fi[col].reindex(r.index, method="ffill")
+        lab = fi[col].reindex(x.index, method="ffill")
         tlab = fi[col].reindex(entry.values, method="ffill").to_numpy()
         rows = {}
-        for v in sorted(x for x in lab.dropna().unique()):
-            rr = r[lab == v]
+        for v in sorted(v for v in lab.dropna().unique()):
+            rr = x[lab == v]
             rows[str(int(v))] = {"campaigns": int((tlab == v).sum()), "days": int(len(rr)), "sortino": sortino(rr),
                                  "ann_return": float(rr.mean() * TRADING_DAYS) if len(rr) else None}
         reg[col] = rows
@@ -229,12 +260,12 @@ def evaluate(home, run_id: str, n_trials: int = 1, baseline_run: str | None = No
 
     periods = {}
     for name, (a, b) in STRESS_PERIODS.items():
-        g = eq[(eq.index >= a) & (eq.index <= b)]
+        g = path[(path.index >= a) & (path.index <= b)]
         if len(g) < 5:
             continue
-        dd = float(((g - g.cummax()) / capital).min())
+        dd = float((g - g.cummax()).min())
         trough = g.idxmin()
-        after = eq[eq.index > trough]
+        after = path[path.index > trough]
         rec = after[after >= g.loc[:trough].max()]
         periods[name] = {"drawdown_share_of_capital": dd,
                          "recovered_on": f"{rec.index[0]:%Y-%m-%d}" if len(rec) else None}
@@ -276,12 +307,13 @@ def format_evaluation(e: dict) -> str:
         return f"{v:.1%}" if pct else (f"{v:,.2f}" if isinstance(v, float) else str(v))
 
     lines = [f"**Evaluation of `{e['run_id']}`** {e['name']} ({e['kind']}s, {e['campaigns']} campaigns, "
-             f"{e['start']} → {e['end']})", "",
-             "| measure | strategy | cboe_put | SPY |", "|---|---|---|---|"]
+             f"{e['start']} → {e['end']}); capital at 20% stress {e['capital_at_20pct_stress']:,.0f}", "",
+             "| measure (excess over T-bills unless total) | strategy | cboe_put | SPY |", "|---|---|---|---|"]
     bp, bs = e["benchmarks"].get("cboe_put", {}), e["benchmarks"].get("spy", {})
-    for k, pct in (("ann_return", True), ("sortino", False), ("return_on_stress", False), ("max_drawdown", True)):
+    for k, pct in (("ann_return", True), ("excess_ann_return", True), ("sortino", False), ("return_on_stress", False),
+                   ("max_drawdown", True)):
         lines.append(f"| {k} | {f(e.get(k), pct)} | {f(bp.get(k), pct)} | {f(bs.get(k), pct)} |")
-    lines += ["", f"Peak stress loss {e['peak_stress_loss']:,.0f} ({f(e['peak_stress_share'], True)} of capital); CVaR 5% "
+    lines += ["", f"Peak stress loss {e['peak_stress_loss']:,.0f}; bootstrap p {f(e.get('bootstrap_p'))}; CVaR 5% "
               f"daily {f(e['cvar_5'], True)}; median campaign {f(e['median_trade'])}; worst loss per credit "
               f"{f(e.get('worst_loss_per_credit'))}; P(loss > 5x credit) {f(e.get('p_loss_over_5x_credit'), True)}; "
               f"Leland alpha vs SPY {f(e['leland_alpha_vs_spy'], True)}; DSR {f(e['dsr'])} at {e['n_trials']} trials."]

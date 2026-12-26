@@ -462,3 +462,58 @@ def test_trigger_and_regime_features():
     assert f.loc[700, "vix_quintile"] == 5 and f.loc[100, "vix_quintile"] != f.loc[100, "vix_quintile"]  # NaN early
     assert set(f["era"]) == {0, 1}                               # 2015 to 2018-07 crosses Feb 2018 only
     assert f["rv_har_21d"].notna().sum() > 300 and f["vrp_har"].notna().sum() > 300
+
+
+# ---- options_roll/7: price exits, roll targets, kill_if, month-loss pause -------------------------
+
+def _reasons(home, r):
+    from sophie_code.quant.store import RunStore
+
+    return pd.read_parquet(RunStore(home).folder(r["run_id"]) / "legs.parquet")
+
+
+def test_take_profit_and_stop_close_by_price(home):
+    tp = _reasons(home, run(home, take_profit=0.5))
+    hit = tp[tp["close_reason"] == "take_profit"]
+    assert len(hit) > 0 and ((hit["open_price"] - hit["close_price"]) >= 0.5 * hit["open_price"] - 0.2).all()
+    st = _reasons(home, run(home, stop_multiple=1.5, exit_dte=2))
+    s = st[st["close_reason"] == "stop"]
+    assert len(s) > 0 and (s["close_price"] >= 1.4 * s["open_price"]).all()          # the sell-off triggers stops
+
+
+def test_price_buybacks(home):
+    flat = _reasons(home, run(home, buyback_price=4.0, target_delta=0.2, exit_dte=2))
+    b = flat[flat["close_reason"] == "buyback_price"]
+    assert len(b) > 0 and (b["close_price"] <= 4.0 + 0.2).all()
+    per = _reasons(home, run(home, buyback_price_per_day=0.4, buyback_cap=4.0, target_delta=0.2, exit_dte=2))
+    pb = per[per["close_reason"] == "buyback_price"]
+    assert len(pb) > 0 and (pb["close_price"] <= 4.0 + 0.2).all()
+
+
+def test_roll_targets_resell_at_their_own_delta(home):
+    legs = _reasons(home, run(home, defensive_delta=0.4, roll_delta=0.15))
+    rolled = legs.groupby("campaign_id").filter(lambda g: len(g) > 1)
+    later = rolled.groupby("campaign_id").nth(slice(1, None))
+    assert len(later) > 0 and (later["open_abs_delta"] < 0.25).all()
+
+
+def test_kill_if_and_month_loss_pause(home):
+    base = run(home, entry_frequency="W-MON", features="spx_features")
+    killed = run(home, entry_frequency="W-MON", features="spx_features", kill_if="vix > 20")
+    assert killed["metrics"]["campaigns"] < base["metrics"]["campaigns"] and "kill_if" in killed["notes"][0]
+    closed = _reasons(home, run(home, entry_frequency="W-MON", features="spx_features", kill_if="vix > 20",
+                                kill_close=True))
+    assert (closed["close_reason"] == "kill").any()
+    paused = run(home, entry_frequency="W-MON", target_delta=0.4, pause_after_month_loss=0.01)
+    assert paused["metrics"]["campaigns"] < run(home, entry_frequency="W-MON", target_delta=0.4)["metrics"]["campaigns"]
+    assert "month_loss_pause" in paused["notes"][0]
+
+
+def test_exit_params_are_checked(home):
+    from sophie_code.quant import runner
+
+    for bad, msg in (({"take_profit": 1.5}, "take_profit is the share"), ({"stop_multiple": 0.5}, "stop_multiple"),
+                     ({"buyback_price": -1}, "buyback_price is a positive"), ({"pause_after_month_loss": 2}, "pause"),
+                     ({"kill_if": "vix > 30"}, "needs features")):
+        with pytest.raises(runner.RunError, match=msg):
+            run(home, **bad)

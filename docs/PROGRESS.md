@@ -2,6 +2,22 @@
 
 Newest first. Each entry: what changed, how it was verified, what is next.
 
+## 2026-12-26 — 0.7.0: price exits, roll targets, kill switch, month-loss pause (options_roll/7; plan release 7)
+
+- **Exits:** `take_profit` (P&L >= that share of the leg's credit), `stop_multiple` (mark >= k x credit), `buyback_price`
+  and `buyback_price_per_day` x trading days left with `buyback_cap` (only with more than `close_min_dte` DTE). Checked
+  after time and DTE exits, before the delta rules.
+- **Rolls:** `roll_delta` / `roll_dte` set what a roll re-sells (a copy of the config for the picker).
+- **Risk:** `kill_if` (expression over `features`): no new campaign while true; `kill_close` also closes open legs
+  that day (`kill`). `pause_after_month_loss`: no new campaign once the account is down that share of `capital` since the
+  month began (equity from the campaigns already simulated, all on or before the entry date).
+- **Evaluation (`evaluate.py`):** now on stress-normalised capital (peak stress / 0.20), excess over T-bills (tbill_3m)
+  for Sortino, return on stress, DSR and regimes; benchmarks also as excess; a stationary bootstrap p-value; runs with
+  `interest` are refused (the evaluation adds it). Constant notional (`size: "4000 / spx_close"`) keeps early and late
+  years comparable.
+- **Verified:** 50 tests (5 new: take-profit and stop by price, both buy-backs, roll re-sale delta, kill switch and the
+  month-loss pause, param checks).
+
 ## 2026-12-26 — 0.6.0: the program's evaluation and gates (`evaluate.py`, tool `option_evaluate`; plan release 6)
 
 - **Common denominator:** each leg's stress loss at entry, Black-Scholes at the entry IV under S&P -20% / vol +25 points
