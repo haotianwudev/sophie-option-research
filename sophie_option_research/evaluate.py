@@ -36,20 +36,65 @@ STRESS_PERIODS = {"feb_2018": ("2018-01-26", "2018-04-30"), "covid_2020": ("2020
                   "bear_2022": ("2022-01-03", "2022-10-31")}
 STRESS_BUDGET = 0.25   # largest drawdown allowed in a stress period, share of stress-normalised capital
 BENCH_STRESS = 0.20    # a fully collateralised index position's loss in the down scenario
+# Gate changes are the user's decisions, dated; passes under a gate set changed after seeing results are provisional
+# (the registered forward test still decides acceptance).
+GATE_SET = "2026-12-26b"
+GATE_DECISIONS = [
+    {"date": "2026-12-26", "by": "user", "gate_set": "2026-12-26b",
+     "change": "dsr_ok threshold lowered from 0.95 to 0.80; the per-strategy beats_spy_stress gate replaced by the "
+               "book-level test spy_plus_beats_spy (SPY plus the option strategy or book beats SPY alone at the same "
+               "crash loss)",
+     "note": "decided after seeing the v2 results: passes under this gate set are provisional; the forward test "
+             "decides acceptance"},
+]
+DSR_GATE = 0.80
+SPY_MIX_SHARE = 0.25   # the option strategy's (or book's) share of the crash budget in the SPY-plus test
 GATES = {
     "min_trades": "at least 100 campaigns over the full sample",
     "beats_put_sortino": "Sortino above cboe_put's over the same dates",
     "beats_spy_sortino": "Sortino above SPY's over the same dates",
     "beats_put_stress": "return on stress loss above cboe_put's (annual return / 0.20)",
-    "beats_spy_stress": "return on stress loss above SPY's (annual return / 0.20)",
+    "spy_plus_beats_spy": f"SPY plus the strategy at {SPY_MIX_SHARE:.0%} of the crash budget has a higher Sortino than SPY "
+                          "alone at the same crash loss (both legs stress-normalised: the down scenario loses 20% of "
+                          "each); return on stress vs SPY is still reported (beats_spy_stress_info)",
     "tail_vs_baseline": "worst loss per credit no worse than the family's naked baseline (when one is given)",
     "stressed_fills_positive": "total return still positive with stressed fills (when that run is given)",
     "regimes_ok": "campaigns grouped by the VIX quintile and the era on their entry day: every group with >= 30 campaigns "
                   "has Sortino >= 0 and return >= -5% a year (on stress capital)",
     "stress_periods_ok": f"drawdown inside each stress period within {STRESS_BUDGET:.0%} of capital",
     "latest_era_ok": "Sortino > 0 in the latest era (2022-05+, daily expiries)",
-    "dsr_ok": "deflated Sharpe > 0.95 at the project's trial count",
+    "dsr_ok": f"deflated Sharpe > {DSR_GATE} at the project's effective trial count (0.95 until the 2026-12-26 decision)",
 }
+
+
+def spy_mix(x, spy_x, share: float = SPY_MIX_SHARE) -> dict:
+    """SPY alone vs SPY plus an option strategy (or book) at the same crash loss: both daily excess-return series are on
+    stress-normalised capital (the down scenario loses 20% of each), so (1 - share) x SPY + share x strategy keeps the
+    crash loss of SPY alone. Returns both Sortinos, both returns on stress and the mix's max drawdown."""
+    import pandas as pd
+
+    df = pd.concat([pd.Series(spy_x, dtype=float).rename("spy"), pd.Series(x, dtype=float).rename("opt")],
+                   axis=1, sort=True).dropna()
+    if len(df) < 30:
+        return {}
+    mix = (1 - share) * df["spy"] + share * df["opt"]
+    path, spath = mix.cumsum(), df["spy"].cumsum()
+    return {"share": share, "sortino_mix": sortino(mix), "sortino_spy": sortino(df["spy"]),
+            "return_on_stress_mix": float(mix.mean() * TRADING_DAYS / BENCH_STRESS),
+            "return_on_stress_spy": float(df["spy"].mean() * TRADING_DAYS / BENCH_STRESS),
+            "max_drawdown_mix": float((path - path.cummax()).min()),
+            "max_drawdown_spy": float((spath - spath.cummax()).min())}
+
+
+def spy_excess(home, index):
+    """SPY's (SPX close, as in `evaluate`) daily return over T-bills on `index`, a fully collateralised position."""
+    import pandas as pd
+    from sophie_code.quant import datasets
+
+    f = datasets.load(datasets.get(home, "spx_features"), home=home)
+    s = f.set_index(pd.to_datetime(f["date"]))["spx_close"].reindex(pd.DatetimeIndex(index)).ffill().dropna()
+    r = s.pct_change().dropna()
+    return r - _tbill_daily(home, r.index).reindex(r.index).fillna(0.0)
 
 
 def _ncdf(x: float) -> float:
@@ -285,12 +330,15 @@ def evaluate(home, run_id: str, n_trials: int = 1, baseline_run: str | None = No
     if put is not None:
         bench["cboe_put"] = put
     out["benchmarks"] = {}
+    spy_x = None
     for name, s in bench.items():
         s = s.dropna()
         if len(s) < 30:
             continue
         bx = s.pct_change().dropna() - rf.reindex(s.index).fillna(0.0).iloc[1:]
         bpath = bx.cumsum()
+        if name == "spy":
+            spy_x = bx
         out["benchmarks"][name] = {"sortino": sortino(bx), "excess_ann_return": float(bx.mean() * TRADING_DAYS),
                                    "ann_return": float((bx + rf.reindex(bx.index).fillna(0.0)).mean() * TRADING_DAYS),
                                    "return_on_stress": float(bx.mean() * TRADING_DAYS / BENCH_STRESS),
@@ -350,8 +398,16 @@ def evaluate(home, run_id: str, n_trials: int = 1, baseline_run: str | None = No
         if bm:
             gates[f"beats_{short}_sortino"] = bool(out["sortino"] is not None and bm["sortino"] is not None
                                                    and out["sortino"] > bm["sortino"])
-            gates[f"beats_{short}_stress"] = bool(out["return_on_stress"] is not None
-                                                  and out["return_on_stress"] > bm["return_on_stress"])
+            beats = bool(out["return_on_stress"] is not None and out["return_on_stress"] > bm["return_on_stress"])
+            if short == "spy":  # replaced by the book-level test (2026-12-26 decision); kept as information
+                out["beats_spy_stress_info"] = beats
+            else:
+                gates[f"beats_{short}_stress"] = beats
+    if spy_x is not None:
+        mix = spy_mix(x, spy_x)
+        out["spy_mix"] = mix
+        gates["spy_plus_beats_spy"] = bool(mix and mix["sortino_mix"] is not None and mix["sortino_spy"] is not None
+                                           and mix["sortino_mix"] > mix["sortino_spy"])
     gates["tail_vs_baseline"] = None  # not run until a baseline is given
     if baseline_run:
         base = evaluate(home, baseline_run) if baseline_run != run_id else out
@@ -376,10 +432,12 @@ def evaluate(home, run_id: str, n_trials: int = 1, baseline_run: str | None = No
     gates["stress_periods_ok"] = all(x["drawdown_share_of_capital"] >= -STRESS_BUDGET for x in periods.values())
     latest = reg.get("era", {}).get("3")
     gates["latest_era_ok"] = bool(latest and latest["sortino"] is not None and latest["sortino"] > 0)
-    gates["dsr_ok"] = bool(out["dsr"] is not None and out["dsr"] > 0.95)
+    gates["dsr_ok"] = bool(out["dsr"] is not None and out["dsr"] > DSR_GATE)
     out["gates"] = gates
     out["not_run"] = [k for k, v in gates.items() if v is None]
     out["passed"] = all(v is True for v in gates.values())
+    out["gate_set"] = GATE_SET
+    out["provisional"] = out["passed"]  # every pass under the 2026-12-26b gates awaits the forward test
     return out
 
 

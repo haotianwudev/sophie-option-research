@@ -45,7 +45,7 @@ fewer rows is merged in, never written over the cache.
 | `option_walk_forward` | rolling tune-then-test windows on SOPHIE's sweeps; IS vs OOS decay, parameter stability |
 | `option_metalabel` | LightGBM on entry-day features, purged + embargoed CV, shuffled-label leakage check |
 | `option_publish`* | a study to the Sophie platform's Postgres (`option_research_run` / `_equity` / `_evaluation`) |
-| `option_evaluate` | the research program's gates on a run (return on peak stress loss vs PUT / SPY, tails, regimes, stress periods, DSR at the effective trial count, trial dispersion within families); `parent_run` adds a layer's increment test |
+| `option_evaluate` | the research program's gates on a run (gate set 2026-12-26b: return on peak stress loss vs PUT, SPY-plus-strategy vs SPY at equal crash loss, DSR > 0.80, tails, regimes, stress periods, DSR at the effective trial count, trial dispersion within families); `parent_run` adds a layer's increment test |
 | `option_register` | the idea register on the quant-wiki hub page, from the study records |
 | `option_grid` | a study's registered grid in resumable batches (fresh process each), with stressed-fill and naked-baseline twins |
 | `option_library` | the strategy library: several candidates kept side by side, retired only with a reason |

@@ -157,3 +157,22 @@ def test_wing_if_buys_the_wing_only_on_true_days(home):
     always, never, some = wings(), wings(wing_if="vix < 0"), wings(wing_if="vix < 20")
     assert always.all() and not never.any()
     assert some.any() and not some.all()
+
+
+def test_gate_set_2026_12_26b_spy_plus_and_dsr_080(home):
+    import numpy as np
+    import pandas as pd
+
+    from sophie_option_research.evaluate import DSR_GATE, GATE_DECISIONS, GATES, evaluate, spy_mix
+
+    assert DSR_GATE == 0.80 and "beats_spy_stress" not in GATES and "spy_plus_beats_spy" in GATES
+    assert GATE_DECISIONS[-1]["date"] == "2026-12-26" and "provisional" in GATE_DECISIONS[-1]["note"]
+    rng = np.random.default_rng(0)
+    idx = pd.bdate_range("2020-01-01", periods=500)
+    spy = pd.Series(rng.normal(0.0004, 0.01, 500), idx)
+    hedge = pd.Series(rng.normal(0.0004, 0.004, 500), idx)  # same mean, less risk, uncorrelated
+    m = spy_mix(hedge, spy, 0.25)
+    assert m["sortino_mix"] > m["sortino_spy"]
+    e = evaluate(home, run(home, target_delta=0.3, entry_frequency="W-MON")["run_id"])
+    assert "spy_plus_beats_spy" in e["gates"] and "beats_spy_stress" not in e["gates"]
+    assert "beats_spy_stress_info" in e and e["gate_set"] == "2026-12-26b" and e["provisional"] == e["passed"]

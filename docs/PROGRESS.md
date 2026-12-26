@@ -2,6 +2,20 @@
 
 Newest first. Each entry: what changed, how it was verified, what is next.
 
+## 2026-12-26 — 0.11.0: gate set 2026-12-26b (the user's decision, after seeing the v2 results)
+
+- **`dsr_ok`** now needs a deflated Sharpe above **0.80** (was 0.95), `evaluate.DSR_GATE`.
+- **`beats_spy_stress` is replaced** by `spy_plus_beats_spy`: SPY plus the strategy at 25% of the crash budget
+  (`SPY_MIX_SHARE`; both legs stress-normalised, so the mix keeps SPY's crash loss) must have a higher Sortino than SPY
+  alone (`evaluate.spy_mix`, `spy_excess`). Return on stress vs SPY stays as `beats_spy_stress_info`. `book.book`
+  runs the same test on the whole book (`book.spy_plus_beats_spy`, `dsr_ok`).
+- The decision is recorded in code (`GATE_DECISIONS`, `GATE_SET = "2026-12-26b"`). Every evaluation carries `gate_set`
+  and `provisional`: a pass under this set is provisional, since the change came after the results were seen, and the
+  forward test decides acceptance.
+- Stored v2 results re-scored without re-running (the project's `studies/scripts/rescore_gates.py`): 0 of 409 runs
+  pass. The s09 book passes the SPY-plus test (Sortino 0.976 vs 0.937) and misses `dsr_ok` at 0.799.
+- Verified: 62 tests pass (new `test_gate_set_2026_12_26b_spy_plus_and_dsr_080`).
+
 ## 2026-12-26 — 0.10.0: conditional tail hedges (options_roll/9) and the event calendar
 
 - **`wing_if`** (options_roll/9): an expression over features; with `wing_delta` / `wing_width` the wing is bought only

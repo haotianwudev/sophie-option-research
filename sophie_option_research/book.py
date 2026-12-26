@@ -95,6 +95,14 @@ def book(home, members: dict, weights: dict | None = None, trials: dict | None =
     out["book"]["dsr"] = metrics.dsr(xb, n_trials=n_eff, sr_std=(trials or {}).get("sr_std"))
     out["book"]["bootstrap_p"] = bootstrap_pvalue(xb, n_boot=500)["p_value"]
     out["n_trials_effective"] = n_eff
+    from sophie_option_research.evaluate import DSR_GATE, GATE_SET, spy_excess, spy_mix
+
+    mix = spy_mix(xb, spy_excess(home, xb.index))
+    out["book"]["spy_mix"] = mix
+    out["book"]["spy_plus_beats_spy"] = bool(mix and mix["sortino_mix"] is not None and mix["sortino_spy"] is not None
+                                             and mix["sortino_mix"] > mix["sortino_spy"])
+    out["book"]["dsr_ok"] = bool(out["book"]["dsr"] is not None and out["book"]["dsr"] > DSR_GATE)
+    out["book"]["gate_set"] = GATE_SET
     out["marginal"] = {}
     for k in ms:
         rest = {j: m for j, m in ms.items() if j != k}
@@ -127,6 +135,12 @@ def format_book(b: dict) -> str:
               f"at {b['n_trials_effective']} effective trials, bootstrap p {f(bk['bootstrap_p'])}.",
               f"Crash risk: worst scenario day {bk['peak_day']} ({bk['worst_scenario']}) loses {f(bk['peak_share'], True)} "
               f"of the members' combined capital, against {f(bk['naive_peak_share'], True)} if each member's peak is added."]
+    mx = bk.get("spy_mix") or {}
+    if mx:
+        lines.append(f"SPY plus the book at {mx['share']:.0%} of the crash budget: Sortino {f(mx['sortino_mix'])} vs SPY alone "
+                     f"{f(mx['sortino_spy'])}, return on stress {f(mx['return_on_stress_mix'])} vs "
+                     f"{f(mx['return_on_stress_spy'])} -> book-level SPY test "
+                     f"{'passed' if bk.get('spy_plus_beats_spy') else 'not passed'} (gate set {bk.get('gate_set')}).")
     return "\n".join(lines)
 
 
