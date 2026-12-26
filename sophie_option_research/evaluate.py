@@ -190,6 +190,21 @@ def _tbill_daily(home, index):
     return rate.shift(1).fillna(rate) / 100.0 * days / 360.0
 
 
+def trial_family(spec: dict) -> str:
+    """The strategy family of a run's spec (put / call, naked / spread): the group the deflated Sharpe measures its
+    trial dispersion in, so the known gap between families is not counted as luck."""
+    p = (spec or {}).get("params") or {}
+    side = p.get("option_type", "put")
+    return f"{side}_spread" if (p.get("wing_delta") or p.get("wing_width")) else f"short_{side}"
+
+
+def trial_stats(home, program: str) -> dict:
+    """TrialLedger.stats of a program with the dispersion measured within strategy families."""
+    from sophie_code.quant.trials import TrialLedger
+
+    return TrialLedger(home).stats(program, group=trial_family)
+
+
 def evaluate(home, run_id: str, n_trials: int = 1, baseline_run: str | None = None, stressed_run: str | None = None,
              trials: dict | None = None) -> dict:
     """Everything the gates read, for one stored options_roll run. `baseline_run`: the family's naked-put baseline for
@@ -244,7 +259,8 @@ def evaluate(home, run_id: str, n_trials: int = 1, baseline_run: str | None = No
     if trials:
         n_eff = max(int(round(trials.get("n_eff") or trials.get("n") or 1)), 1)
         out["dsr"] = metrics.dsr(x, n_trials=n_eff, sr_std=trials.get("sr_std"))
-        out.update(n_trials=int(trials.get("n") or n_eff), n_trials_effective=n_eff, trials_sr_std=trials.get("sr_std"))
+        out.update(n_trials=int(trials.get("n") or n_eff), n_trials_effective=n_eff, trials_sr_std=trials.get("sr_std"),
+                   trials_sr_std_pooled=trials.get("sr_std_pooled"))
     else:
         out["dsr"] = metrics.dsr(x, n_trials=max(int(n_trials), 1))
         out["n_trials"] = int(n_trials)

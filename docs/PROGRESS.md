@@ -2,6 +2,16 @@
 
 Newest first. Each entry: what changed, how it was verified, what is next.
 
+## 2026-12-26 — 0.9.1: the deflated Sharpe measures trial dispersion within families
+
+- `evaluate.trial_family(spec)` (short_put, put_spread, short_call, call_spread) and `trial_stats(home, program)`, used
+  by `option_evaluate`, `option_book`, `option_library` and `grid.py`: sigma_SR comes from within-family dispersion,
+  floored at the no-skill error (core 0.28.41). The pooled figure set a no-skill bar of Sharpe 1.31 a year that no
+  option-writing run can reach (SPX itself is ~0.8); the bar is now ~0.61. The 0.95 gate is unchanged.
+  Evaluations show `trials_sr_std_pooled` beside the value used.
+- Every stored v2 result re-evaluated (`grid.py --reevaluate`, no engine runs).
+- Verified: 59 tests pass (new `test_trial_family_groups_by_side_and_wing`).
+
 ## 2026-12-26 — memory: options_roll loads only the chain columns it uses
 
 `roll.py` reads ten chain columns (`CHAIN_COLUMNS`) instead of the whole parquet, so a grid batch peaks at 4-5.6 GB

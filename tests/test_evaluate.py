@@ -121,3 +121,12 @@ def test_grid_plans_resumes_and_caps_retries(tmp_path, monkeypatch):
     res.write_text(json.dumps({"s99 p20 base": {"run_id": "a"}, "s99 p20 wing": {"error": "x", "attempts": 2}}))
     st = grid.status(jp)
     assert st["left"] == 1 and st["errors"] == ["s99 p20 wing"] and st["done"] == 2
+
+
+def test_trial_family_groups_by_side_and_wing():
+    from sophie_option_research.evaluate import trial_family
+
+    assert trial_family({"params": {"option_type": "put"}}) == "short_put"
+    assert trial_family({"params": {"option_type": "call", "wing_delta": 0.05}}) == "call_spread"
+    assert trial_family({"params": {"option_type": "put", "wing_width": 50}}) == "put_spread"
+    assert trial_family({}) == "short_put"

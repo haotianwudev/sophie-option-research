@@ -80,15 +80,14 @@ def status(job_path: Path) -> dict:
 def run_batch(home, project: str, job_path: Path, max_runs: int = 6) -> int:
     """Run up to `max_runs` unfinished cells (twins included in the count). Returns how many cells are left."""
     from sophie_code.quant import runner
-    from sophie_code.quant.trials import TrialLedger
 
-    from sophie_option_research.evaluate import evaluate, twins
+    from sophie_option_research.evaluate import evaluate, trial_stats, twins
 
     job = load_job(job_path)
     res = results_path(job_path, job)
     out = json.loads(res.read_text(encoding="utf-8")) if res.is_file() else {}
     todo = [t for t in plan(job) if _todo(out, t[0])]
-    trials = TrialLedger(home).stats(project) if todo else None
+    trials = trial_stats(home, project) if todo else None
     done = 0
     for name, spec, cell, variant in todo:
         if done >= max_runs:
@@ -129,14 +128,12 @@ def run_batch(home, project: str, job_path: Path, max_runs: int = 6) -> int:
 
 def reevaluate(home, project: str, job_path: Path) -> int:
     """Recompute every stored cell's evaluation with the current evaluate.py and ledger (no engine run)."""
-    from sophie_code.quant.trials import TrialLedger
-
-    from sophie_option_research.evaluate import evaluate
+    from sophie_option_research.evaluate import evaluate, trial_stats
 
     job = load_job(job_path)
     res = results_path(job_path, job)
     out = json.loads(res.read_text(encoding="utf-8")) if res.is_file() else {}
-    trials = TrialLedger(home).stats(project)
+    trials = trial_stats(home, project)
     n = 0
     for v in out.values():
         if not isinstance(v, dict) or "error" in v or "run_id" not in v:

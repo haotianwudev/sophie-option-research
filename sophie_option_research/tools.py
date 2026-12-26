@@ -281,13 +281,13 @@ def make_tools(home, settings) -> list:
         run does not pass. parent_run: the run this one adds a layer to; adds the increment test (difference of daily
         returns: bootstrap p, time blocks won). Run the main spec at fill_ratio 0.75 with fees, without `interest`
         (added here), sized with `stress_budget`. The deflated Sharpe uses the project's effective trial count."""
-        from sophie_option_research.evaluate import evaluate, format_evaluation, format_increment, increment
+        from sophie_option_research.evaluate import evaluate, format_evaluation, format_increment, increment, trial_stats
 
         trials = None
         if project:
-            from sophie_code.quant.trials import TrialLedger
+            from sophie_option_research.evaluate import trial_stats
 
-            trials = TrialLedger(home).stats(project)
+            trials = trial_stats(home, project)
         try:
             e = evaluate(home, run_id, trials=trials, baseline_run=baseline_run or None, stressed_run=stressed_run or None)
             text = format_evaluation(e)
@@ -356,9 +356,9 @@ def make_tools(home, settings) -> list:
         m = {k: lib.get(v, v) for k, v in members.items()}
         trials = None
         if project:
-            from sophie_code.quant.trials import TrialLedger
+            from sophie_option_research.evaluate import trial_stats
 
-            trials = TrialLedger(home).stats(project)
+            trials = trial_stats(home, project)
         try:
             return book.format_book(book.book(home, m, weights, trials=trials))
         except Exception as exc:  # noqa: BLE001 - shown to the model
@@ -372,7 +372,7 @@ def make_tools(home, settings) -> list:
         fail); "retire" (name, note = the reason: it failed a gate on new data, or another entry dominates it; the
         record stays)."""
         from sophie_option_research import book
-        from sophie_option_research.evaluate import evaluate
+        from sophie_option_research.evaluate import evaluate, trial_stats
 
         if not project:
             return "Open the research project first: the library belongs to a project."
@@ -381,9 +381,7 @@ def make_tools(home, settings) -> list:
             if action == "list":
                 return book.render_library(book.entries(d))
             if action == "add":
-                from sophie_code.quant.trials import TrialLedger
-
-                e = evaluate(home, run_id, trials=TrialLedger(home).stats(project))
+                e = evaluate(home, run_id, trials=trial_stats(home, project))
                 r = book.save_entry(d, name, e["run_id"], study_name, note, status, evaluation=e)
                 return f"Library entry {r['name']} saved ({r['status']}).\n\n" + book.render_library(book.entries(d))
             if action == "retire":
