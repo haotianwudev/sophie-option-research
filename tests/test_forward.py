@@ -60,3 +60,50 @@ def test_layer_kind_merges_lookbacks_for_the_cap():
     w = monitor.select(rows, {f"screen:oil_ret_{lb}d": True for lb in (10, 21, 42)}, max_per_layer=2)
     assert [r["name"] for r in w["strategies"]] == ["r0", "r1"]
     assert "same filter" in w["why"]["r2"]
+
+
+def test_oil_disagreement_flags_a_split_verdict_only():
+    sig = [{"name": "pick", "filter": "scr_small_vs_large_42d_pct > 0.3 and scr_oil_ret_42d_pct > 0.2"}]
+    split = forward.oil_disagreements(sig, {42: {"CL=F": 0.15, "USO": 0.25, "Brent": 0.12}})
+    assert len(split) == 1 and "USO 0.25" in split[0]["detail"] and "Brent" not in split[0]["detail"]
+    assert forward.oil_disagreements(sig, {42: {"CL=F": 0.06, "USO": 0.09, "Brent": 0.06}}) == []
+
+
+def test_report_hides_a_short_sample_sortino():
+    f = {"days": 17, "pnl": 0.001, "sortino": 27.19, "max_drawdown": -0.0, "budget_used": 0.0}
+    rep = {"since": "2026-11-30", "strategies": {"a": {"forward": f, "backtest": {"sortino": 1.4}, "status": "ok",
+                                                       "why": ""}}, "books": {}}
+    text = monitor.format_report(rep)
+    assert "27.19" not in text and "| 17 |" in text
+    f["days"] = monitor.WATCH_SORTINO_DAYS
+    assert "27.19" in monitor.format_report(rep)
+
+
+def test_new_rows_are_filled_by_date_not_position(tmp_path, monkeypatch):
+    """refresh_features fills only days after the stored ones, wherever they sit after sorting."""
+    import types
+
+    n = 400
+    d = pd.bdate_range("2005-01-03", periods=n)
+    ml = pd.DataFrame({"date": d[:-3], "rsi12_s_slope": np.sin(np.arange(n - 3)), "keep": 7.0})
+    for c in ("scr_small_vs_large_21d_pct", "scr_oil_ret_21d_pct", "scr_small_vs_large_42d_pct", "scr_oil_ret_42d_pct"):
+        ml[c] = 0.5
+    path = tmp_path / "ml.parquet"
+    ml.to_parquet(path, index=False)
+    # the base has the 3 new days and one older day missing from the derived set
+    base = pd.DataFrame({"date": d, "rsi12_s_slope": np.sin(np.arange(n)), "keep": 7.0})
+    ml2 = pd.read_parquet(path).drop(index=100).reset_index(drop=True)
+    ml2.to_parquet(path, index=False)
+    sets = {"spx_features": types.SimpleNamespace(path=""), "spx_features_ml": types.SimpleNamespace(path=str(path))}
+    import sophie_code.quant.datasets as ds
+
+    monkeypatch.setattr(ds, "get", lambda home, name: sets[name])
+    monkeypatch.setattr(ds, "load", lambda src, home=None, **k: base.copy())
+    px = pd.DataFrame({"date": pd.bdate_range("2004-01-01", periods=n + 300), "close": np.linspace(50, 80, n + 300)})
+    out = forward.refresh_features(None, refresh_base=False, fetch=lambda t, start: px)
+    assert out["added"] == 3 and any("older base days" in x for x in out["notes"])
+    new = pd.read_parquet(path)
+    assert len(new) == n - 1  # the older missing day stayed out
+    old_part = new[new["date"] <= d[-4]]
+    assert (old_part["scr_oil_ret_21d_pct"] == 0.5).all()  # stored history untouched
+    assert new.loc[new["date"] > d[-4], "s24_fire_common42"].notna().all()

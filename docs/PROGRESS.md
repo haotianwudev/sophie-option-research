@@ -2,6 +2,23 @@
 
 Newest first. Each entry: what changed, how it was verified, what is next.
 
+## 2026-12-27 — 0.18.1: forward-monitor fixes from a review
+
+- `refresh_features` fills the derived columns by a date mask (`date > the stored newest day`), never by
+  position, and refuses to write if the new days are not the frame's tail; a day the base backfills behind the
+  derived set is left out with a note (history is never rewritten). Test: an older missing day stays out, stored
+  values untouched.
+- The weekly table hides a forward Sortino before `WATCH_SORTINO_DAYS` (63) forward days ("27.19 on 17 days").
+- Next-entry sheet: "account for 1 contract" (the account at which one whole contract fits the design's stress
+  budget, 5% of the account per crash scenario); the backtest trades fractions.
+- Oil roll cross-check: the frozen rules read Yahoo CL=F (front-month WTI, which steps at each roll); the report
+  shows the same 10/21/42-day percentiles on USO (rolls gradually) and Brent (BZ=F), and an info alert when a
+  design's oil threshold splits them. The rules are unchanged (that would be a new design). Since 2013 CL=F and USO
+  fall on different sides of the 20% line in 7.3% of weeks; on 2026-12-24 all three agree (0.06 / 0.08 / 0.06).
+- Each filter against its own unfiltered parent: forward return on stress, design minus control by week, a t-stat
+  from 26 weeks (the forward test's question for 2027-28).
+- 81 tests pass.
+
 ## 2026-12-27 — 0.18.0: the forward-test framework (daily cycle after the freeze)
 
 - **`forward.py`** (new): one daily cycle after a program freeze, `python -m sophie_option_research.forward --project

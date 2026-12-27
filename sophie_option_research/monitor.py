@@ -208,14 +208,18 @@ def format_report(rep: dict) -> str:
     def n(v):
         return "-" if v is None else f"{v:.2f}"
 
+    def fs(f):  # a forward Sortino on under a quarter of days is noise (e.g. 27 on 17 days): not shown
+        return n(f["sortino"]) if f["days"] >= WATCH_SORTINO_DAYS else "-"
+
     lines = [f"# Forward monitor since {rep['since']} (watch rule {rep.get('rule_version')})", "",
+             f"Forward Sortino is shown from {WATCH_SORTINO_DAYS} forward days on.", "",
              "| strategy | status | fwd days | fwd P&L | fwd Sortino | fwd max DD | budget used | backtest Sortino | "
              "backtest worst stress DD | why |", "|---|---|---|---|---|---|---|---|---|---|"]
     for kind in ("strategies", "books"):
         for name, r in rep[kind].items():
             f, b = r["forward"], r["backtest"]
             lines.append(f"| {'book: ' if kind == 'books' else ''}{name} | {r['status']} | {f['days']} | {p(f['pnl'])} | "
-                         f"{n(f['sortino'])} | {p(f['max_drawdown'])} | {f['budget_used']:.0%} | {n(b.get('sortino'))} | "
+                         f"{fs(f)} | {p(f['max_drawdown'])} | {f['budget_used']:.0%} | {n(b.get('sortino'))} | "
                          f"{p(b.get('worst_stress_dd'))} | {r['why']} |")
     return "\n".join(lines) + "\n"
 

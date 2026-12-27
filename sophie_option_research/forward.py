@@ -105,12 +105,21 @@ def refresh_features(home, refresh_base: bool = True, fetch=None, log=lambda *_:
     ml["date"] = pd.to_datetime(ml["date"])
     base["date"] = pd.to_datetime(base["date"])
     last = ml["date"].max()
+    older = base[(base["date"] < last) & ~base["date"].isin(ml["date"])]
+    if len(older):  # history is never rewritten: a day the base backfilled behind the derived set stays out
+        notes.append(f"{len(older)} older base days not in {ML_DATASET} were left out (history is not rewritten): "
+                     f"{', '.join(f'{d:%Y-%m-%d}' for d in older['date'].head(5))}")
     new = base[base["date"] > last]
     if not len(new):
         return {"added": 0, "end": f"{last:%Y-%m-%d}", "notes": notes}
-    start = len(ml)
     ml = pd.concat([ml, new[[c for c in new.columns if c in ml.columns]]], ignore_index=True).sort_values("date")
     ml = ml.reset_index(drop=True)
+    # the rows to fill are chosen by date, never by position; the percentile code needs their first position,
+    # and they must be the frame's tail (every new day is after every stored day)
+    fill = (ml["date"] > last).to_numpy()
+    start = int(np.argmax(fill))
+    if not fill[start:].all():
+        raise ValueError("new feature days are not the tail of the derived dataset; refusing to write")
     fetch = fetch or data.yahoo_closes
     px = {k: fetch(t, "2004-01-01").set_index("date")["close"] for k, t in (("IWM", "IWM"), ("SPY", "SPY"), ("OIL", "CL=F"))}
     P = pd.DataFrame(px).sort_index().reindex(pd.DatetimeIndex(ml["date"])).ffill()
@@ -118,7 +127,7 @@ def refresh_features(home, refresh_base: bool = True, fetch=None, log=lambda *_:
     for c, v in cols.items():
         if c not in ml.columns:
             ml[c] = np.nan
-        ml.loc[start:, c] = v[start:]
+        ml.loc[fill, c] = v[fill]
     # the score: mean of the three 'badness' parts, then its own expanding percentile from 2005 (as s24_jobs.py)
     parts = pd.concat([pd.Series(rsi_bad), 1 - ml["scr_small_vs_large_21d_pct"], 1 - ml["scr_oil_ret_21d_pct"]], axis=1)
     score = parts.mean(axis=1, skipna=False).to_numpy()
@@ -126,16 +135,16 @@ def refresh_features(home, refresh_base: bool = True, fetch=None, log=lambda *_:
     first = int(np.argmax(late))
     sc = np.full(len(ml), np.nan)
     sc[first:] = tail_pct(score[late], max(start - first, 0))
-    ml.loc[start:, "s24_score3_n21"] = sc[start:]
+    ml.loc[fill, "s24_score3_n21"] = sc[fill]
     so = (ml["scr_small_vs_large_21d_pct"] <= 0.3) | (ml["scr_oil_ret_21d_pct"] <= 0.3)
     fire = {"s24_fire_small_oil21": so, "s24_fire_rsi_small_oil21": so | (ml["rsi12_s_slope"] <= 0),
             "s24_fire_common42": (ml["scr_small_vs_large_42d_pct"] <= 0.3) | (ml["scr_oil_ret_42d_pct"] <= 0.2)}
     for c, v in fire.items():
-        ml.loc[start:, c] = v[start:].astype(float)
+        ml.loc[fill, c] = v[fill].astype(float)
     tmp = path.with_suffix(".tmp.parquet")
     ml.to_parquet(tmp, index=False)
     tmp.replace(path)
-    return {"added": int(len(ml) - start), "end": f"{ml['date'].max():%Y-%m-%d}", "notes": notes}
+    return {"added": int(fill.sum()), "end": f"{ml['date'].max():%Y-%m-%d}", "notes": notes}
 
 
 # ---- 2. run ----------------------------------------------------------------------------------------------------
@@ -358,6 +367,7 @@ def signals(home, watch: dict, feats, asof: str | None = None) -> list[dict]:
         reads = {c: (None if pd.isna(row[c].iloc[0]) else round(float(row[c].iloc[0]), 4))
                  for c in _columns(f"{flt or ''} {size if isinstance(size, str) else ''}", f.columns)}
         sig = {"name": name, "kind": reg.get("kind"), "verdict": verdict, "size": sz if ok else 0.0, "readings": reads,
+               "filter": flt,
                "entry_day": next_entry(asof, p.get("entry_frequency", "W-MON")), "features_day": f"{row['date'].iloc[0]:%Y-%m-%d}"}
         if chain is not None and len(chain) and ok and sz > 0:
             kind = p.get("option_type", "put")
@@ -373,11 +383,119 @@ def signals(home, watch: dict, feats, asof: str | None = None) -> list[dict]:
                 loss = leg_stress(kind, k["spot"], k["strike"], t, k["iv"], k["mid"],
                                   wing["strike"] if wing else None, wing["mid"] if wing else None) * 100
                 budget = float(p.get("stress_budget") or 0) * sz
+                share = float(p.get("stress_budget") or 0) / float(p.get("capital") or 1)  # budget per $ of account
                 k.update(chain_day=chain_day, wing=wing, credit=(k["mid"] - (wing["mid"] if wing else 0.0)) * 100,
                          crash_loss_per_contract=loss,
+                         account_for_one=(loss / (share * sz)) if share > 0 and sz > 0 else None,
                          contracts=(budget / loss) if loss > 0 and budget else None, stress_budget=budget)
                 sig["contract"] = k
         out.append(sig)
+    return out
+
+
+
+# ---- oil roll cross-check -----------------------------------------------------------------------------------------
+
+OIL_CHECK = {"USO": "USO", "Brent": "BZ=F"}  # roll-smoothed (USO) and another front month (Brent) beside CL=F
+
+
+def oil_crosscheck(index, asof: str, lookbacks=(10, 21, 42), fetch=None) -> dict:
+    """{lookback: {"CL=F": pct, "USO": pct, "Brent": pct}} at `asof`: the same prior-close expanding percentile the
+    frozen rules read from CL=F, on two series whose rolls fall differently. A design's rule stays as frozen (CL=F);
+    this only shows whether a verdict near its threshold rests on a futures roll."""
+    import numpy as np
+    import pandas as pd
+
+    from sophie_option_research import data
+
+    fetch = fetch or data.yahoo_closes
+    idx = pd.DatetimeIndex(index)
+    idx = idx[idx >= PCT_FROM]
+    series = {"CL=F": "CL=F", **OIL_CHECK}
+    out = {n: {} for n in lookbacks}
+    for name, tk in series.items():
+        try:
+            px = fetch(tk, "2004-01-01").set_index("date")["close"]
+        except Exception:  # noqa: BLE001 - a missing check series is left out
+            continue
+        px = px.where(px > 0).reindex(idx).ffill()
+        pos = int(np.searchsorted(idx.values, np.datetime64(pd.Timestamp(asof)), side="right")) - 1
+        if pos < 0:
+            continue
+        for n in lookbacks:
+            r = px.pct_change(n, fill_method=None).shift(1).replace([np.inf, -np.inf], np.nan).to_numpy()
+            v = tail_pct(r, pos)[pos]
+            out[n][name] = None if np.isnan(v) else float(v)
+    return out
+
+
+def oil_disagreements(signals: list[dict], check: dict) -> list[dict]:
+    """Info alerts where a design's oil threshold splits CL=F from USO or Brent."""
+    alerts = []
+    for s in signals:
+        for m in re.finditer(r"scr_oil_ret_(\d+)d_pct\s*>\s*([0-9.]+)", s.get("filter") or ""):
+            n, thr = int(m.group(1)), float(m.group(2))
+            vals = check.get(n) or {}
+            cl = vals.get("CL=F")
+            if cl is None:
+                continue
+            others = {k: v for k, v in vals.items() if k != "CL=F" and v is not None}
+            split = {k: v for k, v in others.items() if (v > thr) != (cl > thr)}
+            if split:
+                alerts.append({"level": "info", "what": f"oil roll check: {s['name']}",
+                               "detail": f"oil {n}d: CL=F {cl:.2f} says {'trade' if cl > thr else 'skip'} at {thr:.2f}, but "
+                                         + ", ".join(f"{k} {v:.2f}" for k, v in split.items())
+                                         + " say the opposite: the verdict may rest on a futures roll (rule unchanged)"})
+    return alerts
+
+
+# ---- the question for 2027-28: does each filter beat its own unfiltered parent forward? --------------------------
+
+def _cell(params: dict) -> tuple:
+    return (params.get("option_type"), params.get("target_delta"), params.get("entry_dte"), params.get("wing_delta"))
+
+
+def vs_control(home, watch: dict, rep: dict) -> list[dict]:
+    """For each registered non-control design, its forward return on stress minus its cell's unfiltered control's
+    (both on their backtest capital), weekly; a t-stat once 26 forward weeks exist."""
+    import math
+
+    import pandas as pd
+
+    from sophie_option_research import book
+
+    specs = registry_specs(home, watch)
+    ctrl = {_cell(sp.get("params", {})): n for n, (sp, reg) in specs.items() if reg.get("kind") == "control"}
+    since = pd.Timestamp(watch["freeze_date"]) + pd.Timedelta(days=1)
+
+    def weekly(name):
+        r = rep["strategies"].get(name)
+        if not r:
+            return None
+        if not r.get("forward_run"):
+            return pd.Series(dtype=float)
+        try:
+            back, fwd = book.member(home, r["run_id"]), book.member(home, r["forward_run"])
+        except ValueError:
+            return pd.Series(dtype=float)
+        x = fwd["x"] * (fwd["cap"] / back["cap"])
+        return x.loc[since:].resample("W-FRI").sum()
+
+    out = []
+    for name, (sp, reg) in specs.items():
+        c = ctrl.get(_cell(sp.get("params", {})))
+        if not c or reg.get("kind") == "control":
+            continue
+        a, b = weekly(name), weekly(c)
+        if a is None or b is None:
+            continue
+        d = pd.concat([a, b], axis=1).fillna(0.0)
+        d = d.iloc[:, 0] - d.iloc[:, 1] if len(d.columns) == 2 else pd.Series(dtype=float)
+        t = None
+        if len(d) >= 26 and d.std() > 0:
+            t = float(d.mean() / (d.std() / math.sqrt(len(d))))
+        out.append({"name": name, "kind": reg.get("kind"), "control": c, "weeks": int(len(d)),
+                    "diff_pnl": float(d.sum()) if len(d) else 0.0, "t": t})
     return out
 
 
@@ -414,6 +532,12 @@ def cycle(home, project: str, project_dir, refresh: bool = True, run: bool = Tru
     out["track"] = rep
     out["health"] = health(home, watch, rep, feats, asof)
     out["signals"] = signals(home, watch, feats, asof)
+    try:
+        out["oil_check"] = oil_crosscheck(pd.to_datetime(feats["date"]), asof)
+        out["health"] += oil_disagreements(out["signals"], out["oil_check"])
+    except Exception as exc:  # noqa: BLE001 - a check, never a reason to stop the cycle
+        out["health"].append({"level": "info", "what": "oil roll check", "detail": f"not run: {exc}"})
+    out["vs_control"] = vs_control(home, watch, rep)
     out["text"] = format_cycle(out, watch)
     mdir = pdir / "monitor"
     mdir.mkdir(exist_ok=True)
@@ -461,8 +585,8 @@ def format_cycle(out: dict, watch: dict) -> str:
     if errs:
         lines.append("Forward runs failed: " + "; ".join(f"{n}: {e}" for n, e in errs.items()))
     lines += ["", "## Next entry", "",
-              "| design | line | verdict | readings | contract (indicative) | credit | crash loss / contract | contracts at budget |",
-              "|---|---|---|---|---|---|---|---|"]
+              "| design | line | verdict | readings | contract (indicative) | credit | crash loss / contract | contracts at budget | account for 1 contract |",
+              "|---|---|---|---|---|---|---|---|---|"]
     for s in out.get("signals", []):
         k = s.get("contract") or {}
         con = (f"{k['expiration']} {k['strike']:.0f} ({k['delta']:+.2f})" + (f" / wing {k['wing']['strike']:.0f}" if k.get("wing") else "")
@@ -470,13 +594,29 @@ def format_cycle(out: dict, watch: dict) -> str:
         rd = ", ".join(f"{c} {v}" for c, v in (s.get("readings") or {}).items()) or "-"
         n = f"{k['contracts']:.1f}" if k.get("contracts") else "-"
         lines.append(f"| {s['name']} | {s.get('kind')} | {s['verdict']} | {rd} | {con} | {money(k.get('credit'))} | "
-                     f"{money(k.get('crash_loss_per_contract'))} | {n} |")
+                     f"{money(k.get('crash_loss_per_contract'))} | {n} | {money(k.get('account_for_one'))} |")
     if out.get("signals"):
         s0 = next((s for s in out["signals"] if s.get("contract")), None)
         if s0:
             lines.append(f"\nEntry day {s0['entry_day']}; features from {s0['features_day']}, chain from "
                          f"{s0['contract']['chain_day']}. Contracts are per the design's stress budget "
-                         f"(${s0['contract']['stress_budget']:,.0f} at full size on $1m): scale to the account.")
+                         f"(${s0['contract']['stress_budget']:,.0f} at full size on $1m, i.e. 5% of the account "
+                         "per crash scenario): the backtest trades fractions; 'account for 1 contract' is the account "
+                         "that makes one whole contract fit that budget.")
+    oc = out.get("oil_check") or {}
+    if oc:
+        lines += ["", "## Oil roll cross-check (frozen rules read CL=F)", "",
+                  "| lookback | CL=F | USO | Brent |", "|---|---|---|---|"]
+        for nn, v in sorted(oc.items()):
+            lines.append(f"| {nn}d | " + " | ".join("-" if v.get(k) is None else f"{v[k]:.2f}" for k in ("CL=F", "USO", "Brent")) + " |")
+    vc = out.get("vs_control") or []
+    if vc:
+        lines += ["", "## Each filter against its own unfiltered parent (forward, return on stress)", "",
+                  "The question for 2027-28: does the filter beat its parent out of sample? t from 26 weeks on.", "",
+                  "| design | line | control | weeks | design minus control | t |", "|---|---|---|---|---|---|"]
+        for r in sorted(vc, key=lambda r: (r["kind"] != "pick", r["name"])):
+            tt = "-" if r["t"] is None else f"{r['t']:+.2f}"
+            lines.append(f"| {r['name']} | {r['kind']} | {r['control']} | {r['weeks']} | {100 * r['diff_pnl']:+.2f}% | {tt} |")
     lines += ["", "## Alerts", ""] + ([f"- **{a['level']}** {a['what']}: {a['detail']}" for a in al] or ["- none"])
     lines += ["", "## Forward record", "", monitor.format_report(out["track"])]
     return "\n".join(lines) + "\n"
