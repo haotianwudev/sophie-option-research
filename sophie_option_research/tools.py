@@ -416,16 +416,19 @@ def make_tools(home, settings) -> list:
         return f"Idea register on {register.HUB} rewritten: {n} studies."
 
     @tool
-    def option_monitor(since: str = "", forward_runs: dict | None = None) -> str:
-        """The forward-test monitor of the open project: each strategy on its watch list (monitor/watchlist.json,
-        chosen by monitor.WATCH_RULE) and its books, tracked since the freeze date `since` (default: the list's
-        freeze_date) from their registered forward runs (`forward_runs` {name: run_id}; default: the list's), with
-        status ok / watch / breach against the stress budget and the backtest. Writes monitor/<today>.md."""
+    def option_monitor(since: str = "", forward_runs: dict | None = None, refresh: bool = False, run: bool = False) -> str:
+        """The forward-test monitor of the open project. Default: track each strategy on its watch list
+        (monitor/watchlist.json: the frozen registry, the watch list by monitor.WATCH_RULE, the user's picks, the
+        controls) and its books since the freeze date `since` (default: the list's freeze_date) from their forward runs
+        (`forward_runs` {name: run_id}; default: the list's), status ok / watch / breach. With refresh / run: the full
+        daily cycle (forward.cycle): refresh the features (network: Yahoo, Cboe) and/or rerun every registered design to
+        the newest data, check data, rule drift and the worst week, and give the next entry's verdict and indicative
+        contract per design. Writes monitor/<today>.md (and .json, history.csv for the cycle)."""
         import datetime as _dt
 
         from sophie_code.projects.store import ProjectStore
 
-        from sophie_option_research import monitor
+        from sophie_option_research import forward, monitor
 
         if not project:
             return "No project open: the watch list belongs to a project."
@@ -433,6 +436,11 @@ def make_tools(home, settings) -> list:
         watch = monitor.load_watch(pdir)
         if not watch:
             return "No monitor/watchlist.json in the project yet: build it with monitor.select (see its rule)."
+        if refresh or run:
+            try:
+                return forward.cycle(home, project, pdir, refresh=refresh, run=run)["text"]
+            except (ValueError, KeyError) as exc:
+                return f"Error: {exc}"
         day = since or watch.get("freeze_date")
         if not day:
             return "No freeze date: pass since, or set freeze_date in the watch list."

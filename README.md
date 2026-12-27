@@ -50,6 +50,7 @@ fewer rows is merged in, never written over the cache.
 | `option_grid` | a study's registered grid in resumable batches (fresh process each), with stressed-fill and naked-baseline twins |
 | `option_library` | the strategy library: several candidates kept side by side, retired only with a reason |
 | `option_book` | strategies combined at stress-budget weights, crash loss netted per scenario, each member's contribution |
+| `option_monitor` | the forward test after a freeze: tracking only by default; `refresh` / `run` give the daily cycle (`forward.py`: new feature days, every registered design rerun to the newest data, data / rule-drift / worst-week checks, the next entry's verdict and indicative contract per design); also `python -m sophie_option_research.forward --project <name>` |
 
 ## The study record
 

@@ -2,6 +2,32 @@
 
 Newest first. Each entry: what changed, how it was verified, what is next.
 
+## 2026-12-27 — 0.18.0: the forward-test framework (daily cycle after the freeze)
+
+- **`forward.py`** (new): one daily cycle after a program freeze, `python -m sophie_option_research.forward --project
+  <name>` or `option_monitor(refresh=True, run=True)`:
+  1. `refresh_features`: the base features (`data.refresh`), then the new days appended to `spx_features_ml` with only
+     the derived columns the frozen designs read (tuned screen percentiles at 10-42 days, the s24 score and fire flags).
+     History is never rewritten: `tail_pct` ranks a new day against the days before it, the same number
+     `screen.expanding_pct` gives (checked: the 42-day columns reproduce exactly).
+  2. `run_forward`: every registered design (the watch list's `registry`) from the day after the freeze to the newest
+     day both chain and features cover, through the core runner (logged as `forward` in the trial ledger). A rule that
+     has not let a forward day trade is "no entries", not a failure.
+  3. `monitor.track`: forward returns on the **backtest's** capital (a short forward run's own peak stress would
+     inflate them); books combine the backtest members for the backtest and the forward members at the backtest
+     book's scale; a design without trades is flat.
+  4. `health`: data freshness, the chain sync's own verdict (missing / quarantined sessions), rule drift (the forward
+     skip share against the backtest's, binomial z beyond 2.58 after 8 weeks), the worst forward week against the
+     backtest's weekly losses (worst 1%: watch; worse than any: breach), and every non-ok status.
+  5. `signals`: per design, the next entry day's verdict (trade / skip / size) from the newest features row, the
+     readings behind it, and an indicative contract from the newest chain day: strike, mid, delta, wing, credit, crash
+     loss per contract and contracts at the design's stress budget.
+  Writes `monitor/<date>.md`, `.json` and `monitor/history.csv`; the CLI exits 2 on a breach.
+- `monitor`: rule 2026-12-27 (a filter is its indicator whatever its tuned lookback: `layer_kind`); `track` tracks
+  every registered design, `flat_until`; `book.member` returns `cap`.
+- `option_monitor(refresh, run)`: the full cycle; without them, tracking only, as before.
+- 78 tests pass (`tests/test_forward.py`: tail percentile, weekly verdicts, drift, next entry, contract pick, the cap).
+
 ## 2026-12-26 — 0.17.2: a gate "not run" keeps a run off the watch list
 
 - `monitor.select`: a run with any gate "not run" (e.g. a missing stressed-fill twin) is out until its twin is run;
