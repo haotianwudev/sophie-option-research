@@ -28,7 +28,7 @@ def _studies(home: Path, project: str = "") -> list[dict]:
 
 def project_studies(home: Path, project: str) -> list[dict]:
     """For the project's own page in the viewer."""
-    return [{"name": s["name"], "status": s["status"], "note": s["hypothesis"], "href": f"/options?id={s['id']}"} for s in _studies(home, project)]
+    return [{"name": s["name"], "status": s["status"], "note": s["hypothesis"], "href": f"/options?project={project}&id={s['id']}"} for s in _studies(home, project)]
 
 
 def _status(home: Path) -> list[dict]:
@@ -110,7 +110,7 @@ function libraryView() {
   mark(document.getElementById("libBtn")); at("view=library");
   const rows = DATA.library.map(s => `<tr title="${esc(s.note)}"><td class="id">${esc(s.name)}</td><td>${esc(s.status)}</td><td class="num">${n2(s.sortino)}</td><td class="num">${n2(s.return_on_stress)}</td>` +
     `<td class="num">${pc(s.max_drawdown)}</td><td class="num">${n2(s.dsr)}</td><td>${s.gates_off.length ? esc(s.gates_off.join(", ")) : "none"}</td>` +
-    `<td><a class="link" href="/options?id=${encodeURIComponent(s.project + "/" + s.study)}">${esc(s.study)}</a></td><td><a class="link" href="/runs?id=${encodeURIComponent(s.run_id)}"><code>${esc(s.run_id)}</code></a></td></tr>`).join("");
+    `<td><a class="link" href="${tabUrl("/options", "id=" + encodeURIComponent(s.project + "/" + s.study), P && P.slug)}">${esc(s.study)}</a></td><td><a class="link" href="/runs?id=${encodeURIComponent(s.run_id)}"><code>${esc(s.run_id)}</code></a></td></tr>`).join("");
   document.getElementById("detail").innerHTML = `<div class="card wraps"><div class="label">Strategy library</div>` +
     `<div class="muted" style="margin-bottom:8px">Backtest figures, best Sortino first. Candidates for the forward test, not accepted strategies.</div>` +
     `<div class="table-wrap"><table><thead><tr><th>strategy</th><th>status</th><th>Sortino</th><th>return on stress</th><th>max drawdown</th><th>DSR</th><th>gates not passed</th><th>study</th><th>run</th></tr></thead><tbody>${rows}</tbody></table></div></div>`;

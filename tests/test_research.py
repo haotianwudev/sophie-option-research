@@ -239,7 +239,7 @@ def test_viewer_shows_the_research_program(home, settings, tmp_path):
     assert len(viewer.api("/api/options", {"project": ["prog"]}, settings.home, None)[1]["library"]) == 3
     assert viewer.api("/api/options", {"project": ["../x"]}, settings.home, None)[0] == 400
     assert viewer.project_studies(settings.home, "prog") == [
-        {"name": "s01-map", "status": "done", "note": "Map it.", "href": "/options?id=prog/s01-map"}]
+        {"name": "s01-map", "status": "done", "note": "Map it.", "href": "/options?project=prog&id=prog/s01-map"}]
 
 
 def test_plugin_loads_with_its_tools_and_replies_with_next_steps(home, settings):

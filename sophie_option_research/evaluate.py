@@ -12,7 +12,7 @@ loss is the largest sum over legs open on one day. Return on stress = average an
 benchmarks' equivalent is their annual return / 0.20 (a fully collateralised position loses about 20% in the down
 scenario), so a strategy and `cboe_put` / SPY are compared per unit of crash loss, not per dollar of notional.
 
-Gates (fixed before any study: SOPHIE wiki how-to-develop/spx-option-writing-research-plan): see `GATES`. A gate whose
+Gates (fixed before any study: SOPHIE wiki research/spx-option-writing-research-plan): see `GATES`. A gate whose
 input was not given (the baseline or stressed-fill twin) is None, "not run", and a run passes only when every gate is
 True: an untested gate is not a pass (correction of 2026-12-26). `twins(spec)` gives the two twin specs.
 

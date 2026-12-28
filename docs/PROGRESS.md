@@ -2,6 +2,11 @@
 
 Newest first. Each entry: what changed, how it was verified, what is next.
 
+## 2026-12-28 — 0.20.1: a fix from review
+
+- Links to a study keep the chosen project (`?project=`), from the strategy library and from the project's own page.
+- **Verified:** the full suite against the current core; the real viewer.
+
 ## 2026-12-28 — 0.20.0: the Options tab shows one project at a time
 
 - `ViewerTab(kind="options")`: SOPHIE's project bar chooses the project (`?project=<slug>`); its wiki pages, studies and library follow.

@@ -20,7 +20,7 @@ cap (`max_margin`, a share of equity), marked to market daily |
 Until 2026-12 this repo was a standalone platform (9 notebooks, `src/lab/`, a FastAPI + Next.js viewer, a parquet
 results store). That code, its results and every study built on it were removed in the 2026-12-26 research reset
 (backup: `D:\sophie-data\backups\option-research-reset-2026-12-26.tgz`; git history keeps `legacy/`). The new research
-program and the code it needs are planned in SOPHIE's wiki: `how-to-develop/spx-option-writing-research-plan`.
+program and the code it needs are planned in SOPHIE's wiki: `research/spx-option-writing-research-plan`.
 
 ## Data
 

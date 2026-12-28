@@ -5,7 +5,7 @@ standalone platform (9 notebooks, `src/lab/`, a FastAPI + Next.js viewer, a parq
 plugin package, like sophie-paper-research and sophie-factor-research (sophie-code DESIGN.md rule 12c: a plugin
 that stands on its own lives in its own repo). The old platform was kept in `legacy/` until the 2026-12-26 research
 reset removed it (git history keeps it). **What comes next is planned in SOPHIE's wiki:
-`how-to-develop/spx-option-writing-research-plan` (data, code releases, the new research program).**
+`research/spx-option-writing-research-plan` (data, code releases, the new research program).**
 
 ## 0. Decisions
 
