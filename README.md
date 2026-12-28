@@ -15,7 +15,7 @@ A separate package found by SOPHIE through entry points, installed as sophie-cod
 per-campaign sizing (`size`, e.g. `"1 - vix_rank"`; `size_round` "contracts" for whole contracts), rolls gated by an
 expression (`roll_if`, e.g. `"vix > 15"`: else close), a wait after any roll (`roll_cooldown_days`) and a Reg T margin
 cap (`max_margin`, a share of equity), marked to market daily |
-| `sophie_code.viewer_tabs` → `options` | the viewer's **Options** tab: studies and their records, chain coverage and freshness |
+| `sophie_code.viewer_tabs` → `options` | the viewer's **Options** tab: the research program (its wiki pages and the strategy library), studies and their records, chain coverage and freshness |
 
 Until 2026-12 this repo was a standalone platform (9 notebooks, `src/lab/`, a FastAPI + Next.js viewer, a parquet
 results store). That code, its results and every study built on it were removed in the 2026-12-26 research reset

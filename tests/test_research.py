@@ -210,6 +210,41 @@ def test_viewer_lists_studies_and_refuses_bad_ids(home, settings, tmp_path):
     assert "function mdRender(" in COMMON_JS
 
 
+def test_viewer_shows_the_research_program(home, settings, tmp_path):
+    from sophie_code.extensions.wiki import WikiStore
+
+    from sophie_option_research import viewer
+
+    store = WikiStore(tmp_path / "wiki-repo")
+    for path in ("synthesis/spx-option-research-program", "synthesis/spx-option-research-conclusions", "synthesis/other"):
+        store.write_page(path=path, title=path, body="## Overview\nText of the page.\n", page_type="synthesis",
+                         summary="s", labels=["Project Research"], topics=["t"], related=[], sources=[])
+    proj = settings.home / "projects" / "prog"
+    for sub in ("studies/results", "library"):
+        (proj / sub).mkdir(parents=True)
+    rec = {"study": "s01-map", "line": "L1", "families": ["short_put"], "idea": "Map it.", "verdict": "Puts | earn.",
+           "status": "done", "results": {"n": 3}, "sources": [{"kind": "paper", "slug": "options-vol/x", "claim": "a|b"}]}
+    (proj / "studies" / "s01-map.json").write_text(json.dumps(rec), encoding="utf-8")
+    (proj / "studies" / "broken.json").write_text("{", encoding="utf-8")
+    (proj / "studies" / "results" / "s01.json").write_text(json.dumps(rec), encoding="utf-8")  # not a record
+    for name, sortino in (("low", 0.5), ("none", None), ("high", 1.2)):
+        (proj / "library" / f"{name}.json").write_text(json.dumps(
+            {"name": name, "status": "candidate", "study": "s01-map", "evaluation": {"sortino": sortino},
+             "gates": {"a": True, "b": False}}), encoding="utf-8")
+
+    code, body = viewer.api("/api/options", {}, settings.home, store)
+    assert code == 200 and [s["id"] for s in body["studies"]] == ["prog/s01-map"]
+    assert [p["name"] for p in body["pages"]] == ["Conclusions", "Program"]
+    assert [x["name"] for x in body["library"]] == ["high", "low", "none"] and body["library"][0]["gates_off"] == ["b"]
+    code, one = viewer.api("/api/options/one", {"id": ["prog/s01-map"]}, settings.home, store)
+    assert code == 200 and one["script"] and "## Verdict\nPuts | earn." in one["record"]
+    assert "| [[options-vol/x]] |  | a/b | no |" in one["record"] and "- **n:** 3" in one["record"]
+    page = lambda p: viewer.api("/api/options/page", {"path": [p]}, settings.home, store)  # noqa: E731
+    assert "Text of the page." in page("synthesis/spx-option-research-program")[1]["body"]
+    assert page("synthesis/other")[0] == 404  # other pages stay in the Wiki tab
+    assert viewer.api("/api/options", {}, settings.home, None)[1]["pages"] == []
+
+
 def test_plugin_loads_with_its_tools_and_replies_with_next_steps(home, settings):
     from sophie_code.extensions.plugins import PluginContext
 

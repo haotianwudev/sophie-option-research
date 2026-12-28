@@ -2,6 +2,16 @@
 
 Newest first. Each entry: what changed, how it was verified, what is next.
 
+## 2026-12-28 — 0.19.0: the research program is in the Options tab
+
+- The tab read only `strategies/*/strategy.json`, so the program's studies, run by script, never showed and the tab was
+  empty. `program.py` (new) adds a Research section: the program's wiki pages (every `synthesis/spx-option-research-*`
+  page, read from the user's wiki: still one copy), the strategy library, and every `<project>/studies/*.json` record.
+- The tab opens on the conclusions. Routes `?page=`, `?id=`, `?view=library`, `?view=data`. Table cells wrap.
+- Forward-test monitoring is not here.
+- 82 tests pass against the current core (1 new); all 23 studies, 3 pages and 14 library entries opened in the real viewer.
+  This repo's own `.venv` has an old sophie-code (0.28.17) and fails 33 tests: run with sophie-code's `.venv`.
+
 ## 2026-12-27 — 0.18.1: forward-monitor fixes from a review
 
 - `refresh_features` fills the derived columns by a date mask (`date > the stored newest day`), never by
