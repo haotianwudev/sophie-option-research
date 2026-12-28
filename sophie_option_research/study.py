@@ -27,3 +27,7 @@ def root(settings) -> Path:
 def study_dirs(home: Path):
     """(id, folder) of every option study: <project>/<name> or _/<name>."""
     return _core.study_dirs(home, FALLBACK, Study.KIND)
+
+
+def study_rows(home: Path, project: str = "") -> list[dict]:
+    return _core.study_rows(home, FALLBACK, Study.KIND, project)

@@ -203,7 +203,8 @@ def test_viewer_lists_studies_and_refuses_bad_ids(home, settings, tmp_path):
     from sophie_code.extensions.viewer import COMMON_JS, tab_html
 
     tab = viewer.tab()
-    page = tab_html(tab.name, tab.body(), active=tab.path)
+    page = tab_html(tab.name, tab.body(), active=tab.path, kind=tab.kind)
+    assert tab.kind == "options" and 'data-kind="options"' in page
     assert tab.shared_header and "<header>" not in viewer.BODY and page.count("<header>") == 1
     assert '<a class="active"' not in page or 'class="active" href="/options"' in page
     assert "function md(" not in viewer.BODY and "mdRender(" in viewer.BODY and "stageStrip(" in viewer.BODY
@@ -211,14 +212,8 @@ def test_viewer_lists_studies_and_refuses_bad_ids(home, settings, tmp_path):
 
 
 def test_viewer_shows_the_research_program(home, settings, tmp_path):
-    from sophie_code.extensions.wiki import WikiStore
-
     from sophie_option_research import viewer
 
-    store = WikiStore(tmp_path / "wiki-repo")
-    for path in ("synthesis/spx-option-research-program", "synthesis/spx-option-research-conclusions", "synthesis/other"):
-        store.write_page(path=path, title=path, body="## Overview\nText of the page.\n", page_type="synthesis",
-                         summary="s", labels=["Project Research"], topics=["t"], related=[], sources=[])
     proj = settings.home / "projects" / "prog"
     for sub in ("studies/results", "library"):
         (proj / sub).mkdir(parents=True)
@@ -232,17 +227,19 @@ def test_viewer_shows_the_research_program(home, settings, tmp_path):
             {"name": name, "status": "candidate", "study": "s01-map", "evaluation": {"sortino": sortino},
              "gates": {"a": True, "b": False}}), encoding="utf-8")
 
-    code, body = viewer.api("/api/options", {}, settings.home, store)
+    code, body = viewer.api("/api/options", {}, settings.home, None)
     assert code == 200 and [s["id"] for s in body["studies"]] == ["prog/s01-map"]
-    assert [p["name"] for p in body["pages"]] == ["Conclusions", "Program"]
     assert [x["name"] for x in body["library"]] == ["high", "low", "none"] and body["library"][0]["gates_off"] == ["b"]
-    code, one = viewer.api("/api/options/one", {"id": ["prog/s01-map"]}, settings.home, store)
+    code, one = viewer.api("/api/options/one", {"id": ["prog/s01-map"]}, settings.home, None)
     assert code == 200 and one["script"] and "## Verdict\nPuts | earn." in one["record"]
     assert "| [[options-vol/x]] |  | a/b | no |" in one["record"] and "- **n:** 3" in one["record"]
-    page = lambda p: viewer.api("/api/options/page", {"path": [p]}, settings.home, store)  # noqa: E731
-    assert "Text of the page." in page("synthesis/spx-option-research-program")[1]["body"]
-    assert page("synthesis/other")[0] == 404  # other pages stay in the Wiki tab
-    assert viewer.api("/api/options", {}, settings.home, None)[1]["pages"] == []
+    # one project's own: its studies and library, and the rows its page in the Projects tab shows
+    other = viewer.api("/api/options", {"project": ["another"]}, settings.home, None)[1]
+    assert other["studies"] == [] and other["library"] == []
+    assert len(viewer.api("/api/options", {"project": ["prog"]}, settings.home, None)[1]["library"]) == 3
+    assert viewer.api("/api/options", {"project": ["../x"]}, settings.home, None)[0] == 400
+    assert viewer.project_studies(settings.home, "prog") == [
+        {"name": "s01-map", "status": "done", "note": "Map it.", "href": "/options?id=prog/s01-map"}]
 
 
 def test_plugin_loads_with_its_tools_and_replies_with_next_steps(home, settings):

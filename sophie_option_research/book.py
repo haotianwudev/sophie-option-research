@@ -216,7 +216,6 @@ def _sortino_d(x) -> float:
 
 def _regime_weights(X, reg, rule: str, min_days: int, add_flag=None, cap: float = 2.0, feats=None, cut=None):
     """Weights per regime label from the training rows only; returns {label: weight vector} and an add multiplier."""
-    import numpy as np
     import pandas as pd
 
     eq = pd.Series(1.0 / X.shape[1], index=X.columns)

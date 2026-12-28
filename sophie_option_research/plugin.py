@@ -49,7 +49,7 @@ def _command(settings):
 def load(ctx):
     from sophie_code.extensions import plugins
 
-    plugins.require_api(1, "sophie-option-research")
+    plugins.require_api(2, "sophie-option-research")
     if not plugins.needs("duckdb", "optopsy"):  # the quant extra
         return None
     from sophie_code.quant.home import QuantHome

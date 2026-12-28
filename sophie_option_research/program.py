@@ -1,5 +1,4 @@
-"""The research program as the viewer's Options tab shows it: its write-ups (pages of the user's wiki, one copy, read
-there), the study records run by script (`<project>/studies/*.json`) and the strategy library
+"""A research program as the viewer's Options tab shows it: the study records run by script (`<project>/studies/*.json`) and the strategy library
 (`<project>/library/*.json`). Read-only; `register.py` writes the hub page, `tools.py` the library."""
 
 from __future__ import annotations
@@ -7,10 +6,6 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from sophie_option_research.register import HUB
-
-PAGE_PREFIX = HUB.rsplit("-", 1)[0] + "-"  # synthesis/spx-option-research-: the hub, conclusions, debates, ...
-FIRST = ("conclusions", "program", "debates")  # reading order; any later page follows
 HEAD = ("study", "line", "parent", "registered", "families", "status")  # shown in the record's first lines
 SECTIONS = ("idea", "hypothesis", "kill_criteria", "verdict")  # first, in this order; the rest as recorded
 
@@ -23,32 +18,17 @@ def _load(path: Path) -> dict | None:
     return d if isinstance(d, dict) else None
 
 
-def pages(store) -> list[dict]:
-    if store is None:
-        return []
-    found = {p.removeprefix(PAGE_PREFIX): page for p, page in store.load_pages().items() if p.startswith(PAGE_PREFIX)}
-    order = sorted(found, key=lambda k: (FIRST.index(k) if k in FIRST else len(FIRST), k))
-    return [{"path": found[k].path, "name": k.replace("-", " ").capitalize(), "title": found[k].title,
-             "summary": found[k].summary} for k in order]
-
-
-def page(store, path: str) -> dict | None:
-    """One of the program's pages; any other wiki page belongs to the Wiki tab."""
-    p = store.get_page(path) if store is not None and path.startswith(PAGE_PREFIX) else None
-    return {"path": p.path, "title": p.title, "body": p.body} if p else None
-
-
-def studies(home: Path):
-    """(id, record) of every study run by script, as <project>/<file name>."""
-    for f in sorted((Path(home) / "projects").glob("*/studies/*.json")):
+def studies(home: Path, project: str = ""):
+    """(id, record) of every study run by script (of one project), as <project>/<file name>."""
+    for f in sorted((Path(home) / "projects").glob(f"{project or '*'}/studies/*.json")):
         d = _load(f)
         if d and d.get("study"):
             yield f"{f.parents[1].name}/{f.stem}", d
 
 
-def library(home: Path) -> list[dict]:
+def library(home: Path, project: str = "") -> list[dict]:
     out = []
-    for f in sorted((Path(home) / "projects").glob("*/library/*.json")):
+    for f in sorted((Path(home) / "projects").glob(f"{project or '*'}/library/*.json")):
         d = _load(f)
         if not d or not d.get("name"):
             continue

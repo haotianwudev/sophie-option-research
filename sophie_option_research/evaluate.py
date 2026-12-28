@@ -177,7 +177,6 @@ def live_scenario_losses(marks, kind: str):
     from scipy.special import ndtr
 
     m = marks.sort_values(["campaign_id", "leg", "date"]).copy()
-    g = m.groupby(["campaign_id", "leg"], sort=False)
     iv = pd.to_numeric(m["iv"], errors="coerce").where(lambda v: v > 0)
     m["iv_"] = iv.groupby([m["campaign_id"], m["leg"]]).ffill().fillna(0.2)
     m["spot_"] = pd.to_numeric(m["spot"], errors="coerce").groupby([m["campaign_id"], m["leg"]]).ffill()

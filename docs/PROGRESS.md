@@ -2,6 +2,13 @@
 
 Newest first. Each entry: what changed, how it was verified, what is next.
 
+## 2026-12-28 — 0.20.0: the Options tab shows one project at a time
+
+- `ViewerTab(kind="options")`: SOPHIE's project bar chooses the project (`?project=<slug>`); its wiki pages, studies and library follow.
+- The page's own badges, page rendering and study list are gone: the core's are used. Needs SOPHIE 0.29.0 (plugin kit 2).
+- Lint is clean (unused imports and names removed). The engine is unchanged, so stored runs stay valid.
+- **Verified:** 82 tests against the current core; the tab in the real viewer.
+
 ## 2026-12-28 — 0.19.0: the research program is in the Options tab
 
 - The tab read only `strategies/*/strategy.json`, so the program's studies, run by script, never showed and the tab was

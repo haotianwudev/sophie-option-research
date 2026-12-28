@@ -210,7 +210,6 @@ def replay_screen(w_by_parent: dict, indicators: dict, cut: float = 0.30, n_rand
     indicator's expanding percentile is in its top `cut` or in its bottom `cut` (read on the entry day: the week's
     first trading day). A rule 'shows something' in a parent when its Sortino beats the random p90 (p <= 0.10) and
     its max drawdown is no worse than the random median."""
-    import pandas as pd
 
     rows = []
     for name, s in indicators.items():
