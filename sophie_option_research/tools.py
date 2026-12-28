@@ -208,6 +208,10 @@ def make_tools(home, settings) -> list:
             if action not in STUDY_ACTIONS:
                 return f"Error: action is one of {', '.join(STUDY_ACTIONS)}"
             if action == "create":
+                from sophie_code.projects.steps import study_gate
+
+                if no := study_gate(settings):
+                    return no
                 engine = (base or {}).get("engine", "") or (
                     study.Study.load(base_dir, parent).data["base"].get("engine", "") if parent else "")
                 if engine not in STUDY_ENGINES:

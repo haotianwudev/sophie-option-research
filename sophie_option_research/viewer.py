@@ -106,14 +106,22 @@ async function showPage(p) {
   at("page=" + encodeURIComponent(p.path));
   document.getElementById("detail").innerHTML = await wikiPageHtml(p, here);
 }
+const LIBRARY_COLUMNS = [  // a new figure is one more line (the fields: program.library_rows)
+  {name: "strategy", id: true, html: s => `<span title="${esc(s.note)}">${esc(s.name)}</span>`},
+  {name: "status", html: s => esc(s.status)},
+  {name: "Sortino", num: true, html: s => n2(s.sortino)},
+  {name: "return on stress", num: true, html: s => n2(s.return_on_stress)},
+  {name: "max drawdown", num: true, html: s => pc(s.max_drawdown)},
+  {name: "DSR", num: true, html: s => n2(s.dsr)},
+  {name: "gates not passed", html: s => s.gates_off.length ? esc(s.gates_off.join(", ")) : "none"},
+  {name: "study", html: s => `<a class="link" href="${tabUrl("/options", "id=" + encodeURIComponent(s.project + "/" + s.study), P && P.slug)}">${esc(s.study)}</a>`},
+  {name: "run", html: s => `<a class="link" href="/runs?id=${encodeURIComponent(s.run_id)}"><code>${esc(s.run_id)}</code></a>`},
+];
 function libraryView() {
   mark(document.getElementById("libBtn")); at("view=library");
-  const rows = DATA.library.map(s => `<tr title="${esc(s.note)}"><td class="id">${esc(s.name)}</td><td>${esc(s.status)}</td><td class="num">${n2(s.sortino)}</td><td class="num">${n2(s.return_on_stress)}</td>` +
-    `<td class="num">${pc(s.max_drawdown)}</td><td class="num">${n2(s.dsr)}</td><td>${s.gates_off.length ? esc(s.gates_off.join(", ")) : "none"}</td>` +
-    `<td><a class="link" href="${tabUrl("/options", "id=" + encodeURIComponent(s.project + "/" + s.study), P && P.slug)}">${esc(s.study)}</a></td><td><a class="link" href="/runs?id=${encodeURIComponent(s.run_id)}"><code>${esc(s.run_id)}</code></a></td></tr>`).join("");
   document.getElementById("detail").innerHTML = `<div class="card wraps"><div class="label">Strategy library</div>` +
     `<div class="muted" style="margin-bottom:8px">Backtest figures, best Sortino first. Candidates for the forward test, not accepted strategies.</div>` +
-    `<div class="table-wrap"><table><thead><tr><th>strategy</th><th>status</th><th>Sortino</th><th>return on stress</th><th>max drawdown</th><th>DSR</th><th>gates not passed</th><th>study</th><th>run</th></tr></thead><tbody>${rows}</tbody></table></div></div>`;
+    tableHtml(LIBRARY_COLUMNS, DATA.library) + `</div>`;
 }
 function drawList() {
   const el = document.getElementById("list");

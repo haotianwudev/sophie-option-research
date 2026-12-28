@@ -308,3 +308,22 @@ def test_options_command_lists_studies_and_shows_a_record(settings, tmp_path):
     assert app.shown[-1] == "# cmd-one record"
     cmd.run(app, "status")
     assert app.sent == ["/options status"]
+
+def test_a_study_waits_for_the_research_steps_before_it(tmp_path):
+    from types import SimpleNamespace
+
+    from sophie_code.projects.store import ProjectStore
+    from sophie_code.quant.home import QuantHome
+
+    from sophie_option_research.tools import make_tools
+
+    home = tmp_path / "home"
+    ps = ProjectStore(home)
+    ps.create("idea")
+    ps.update("idea", kind="options", step=2)
+    settings = SimpleNamespace(home=home, project="idea", wiki_dir=None, self_wiki_dir=None)
+    qhome = QuantHome(root=home / "quant", data_dir=home / "quant" / "data", qlib_python=home)
+    tool = {t.name: t for t in make_tools(qhome, settings)}["option_study"]
+    assert "step 2 of 9" in tool.invoke({"action": "create", "name": "early"})
+    ps.update("idea", step=5)
+    assert "of 9" not in tool.invoke({"action": "create", "name": "early"})  # refused for other reasons, not for the step

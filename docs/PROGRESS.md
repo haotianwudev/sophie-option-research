@@ -2,6 +2,13 @@
 
 Newest first. Each entry: what changed, how it was verified, what is next.
 
+## 2026-12-28 — 0.21.0: follows the nine research steps
+
+- `option_study` refuses to set up a study while its project is at steps 1 to 4 (SOPHIE's `projects/steps.py`); the prompt says a study is
+  steps 5 to 7. Projects without a step work as before.
+- The strategy library's columns are a list (`LIBRARY_COLUMNS`): a new figure is one line. Needs SOPHIE 0.30.0 (plugin kit 3).
+- **Verified:** the full suite; the real page compared with 0.20.1, the same.
+
 ## 2026-12-28 — 0.20.1: a fix from review
 
 - Links to a study keep the chosen project (`?project=`), from the strategy library and from the project's own page.

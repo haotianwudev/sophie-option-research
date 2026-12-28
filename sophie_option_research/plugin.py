@@ -6,7 +6,9 @@ from __future__ import annotations
 from sophie_option_research.tools import ASK_BEFORE, make_tools
 
 PROMPT = """## Option research (the option_* tools)
-SPX option strategies are researched as **studies**, in a fixed order, so no result is tuned on the data that judges it:
+SPX option strategies are researched as **studies**, in a fixed order, so no result is tuned on the data that judges it.
+A study is steps 5 to 7 of the nine research steps (`research/rules` in your own wiki): the question, how others did it, the choice and the
+data check come before it, in the project's plan and methods pages.
 1. `option_data_status`: is the chain (spx_chain), the feature series (spx_features) and the PUT benchmark current?
 2. `option_study(action="create")`: the hypothesis and kill criteria come FIRST, with variants and a holdout start.
 3. `option_study(action="in_sample")`, then `walk_forward` if there is a grid, then ONE `holdout` (it runs once).
@@ -49,7 +51,7 @@ def _command(settings):
 def load(ctx):
     from sophie_code.extensions import plugins
 
-    plugins.require_api(2, "sophie-option-research")
+    plugins.require_api(3, "sophie-option-research")
     if not plugins.needs("duckdb", "optopsy"):  # the quant extra
         return None
     from sophie_code.quant.home import QuantHome
