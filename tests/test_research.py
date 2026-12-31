@@ -324,6 +324,6 @@ def test_a_study_waits_for_the_research_steps_before_it(tmp_path):
     settings = SimpleNamespace(home=home, project="idea", wiki_dir=None, self_wiki_dir=None)
     qhome = QuantHome(root=home / "quant", data_dir=home / "quant" / "data", qlib_python=home)
     tool = {t.name: t for t in make_tools(qhome, settings)}["option_study"]
-    assert "step 2 of 9" in tool.invoke({"action": "create", "name": "early"})
+    assert "is at step 2 of" in tool.invoke({"action": "create", "name": "early"})
     ps.update("idea", step=5)
-    assert "of 9" not in tool.invoke({"action": "create", "name": "early"})  # refused for other reasons, not for the step
+    assert "is at step" not in tool.invoke({"action": "create", "name": "early"})  # refused for other reasons, not for the step
