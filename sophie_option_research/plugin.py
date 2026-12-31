@@ -7,7 +7,7 @@ from sophie_option_research.tools import ASK_BEFORE, make_tools
 
 PROMPT = """## Option research (the option_* tools)
 SPX option strategies are researched as **studies**, in a fixed order, so no result is tuned on the data that judges it.
-A study is steps 5 to 7 of the nine research steps (`research/rules` in your own wiki): the question, how others did it, the choice and the
+A study is steps 5 to 7 of the research steps (`research/rules` in your own wiki): the question, how others did it, the choice and the
 data check come before it, in the project's plan and methods pages.
 1. `option_data_status`: is the chain (spx_chain), the feature series (spx_features) and the PUT benchmark current?
 2. `option_study(action="create")`: the hypothesis and kill criteria come FIRST, with variants and a holdout start.
