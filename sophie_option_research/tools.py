@@ -84,7 +84,7 @@ def make_tools(home, settings) -> list:
         if chain.get("status") and not chain["status"]["ok"]:
             nxt.append("the chain's own sync status needs attention: pipeline_status('spx-chain-sync') and pipeline_logs, "
                        "then pipeline_dry_run('spx-chain-sync'); a real sync is pipeline_run (the user approves it). "
-                       "Without the pipeline plugin, tell the user (the scheduled task sophie-spx-chain-sync keeps it current)")
+                       "Without the pipeline plugin, tell the user (the job desk's bronze-us-spx-chain keeps it current, every New York trading day at 18:30)")
         return text + "\nNext: " + ("; ".join(nxt) if nxt else "data is current: option_study to set up a study, or backtest")
 
     @tool

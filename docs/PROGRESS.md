@@ -2,6 +2,15 @@
 
 Newest first. Each entry: what changed, how it was verified, what is next.
 
+## 2027-01-01 — 0.21.1: the stale-chain hint names the job desk, not the old Windows task
+
+- `option_data_status`'s next step for a failed chain sync said "the scheduled task sophie-spx-chain-sync keeps it current";
+  that Windows task is disabled and the sync is the job desk's `bronze-us-spx-chain` (renamed from `spx-chain-sync` on 2027-01-01,
+  every New York trading day at 18:30). The pipeline plugin's job is still `spx-chain-sync` (`jobs.toml` keeps its name), so the
+  `pipeline_status('spx-chain-sync')` calls stay. Text only; no engine change.
+- **Verified:** the full suite.
+- **Next:** nothing open here.
+
 ## 2026-12-31 — the prompt no longer counts the research steps
 
 - SOPHIE went from nine research steps to ten (a second opinion is step 8), so the test that a study waits for the earlier steps
